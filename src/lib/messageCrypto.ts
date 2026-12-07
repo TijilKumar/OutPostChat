@@ -36,7 +36,51 @@ import {
 let prekeySyncInFlight: Promise<void> | null = null;
 const negativePrekeyCache = new Map<string, number>();
 
+/**
+ * Ratchet state is mutable across messages. Serialize every operation that can
+ * read or persist a session so sends, receives, and prefetches cannot overwrite
+ * one another with stale state.
+ */
+const ratchetSessionQueues = new Map<string, Promise<void>>();
+
+async function withRatchetSessionLock<T>(
+  userId: string,
+  convId: string,
+  operation: () => Promise<T>
+): Promise<T> {
+  const key = `${userId}:${convId}`;
+  const previous = ratchetSessionQueues.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = previous.catch(() => undefined).then(() => current);
+  ratchetSessionQueues.set(key, tail);
+
+  await previous.catch(() => undefined);
+  try {
+    return await operation();
+  } finally {
+    release();
+    if (ratchetSessionQueues.get(key) === tail) {
+      ratchetSessionQueues.delete(key);
+    }
+  }
+}
+
+
 export async function prefetchRatchetSession(params: {
+  userId: string;
+  identityPrivateKey: string;
+  convId: string;
+  peerId: string;
+}): Promise<void> {
+  return withRatchetSessionLock(params.userId, params.convId, () =>
+    prefetchRatchetSessionUnlocked(params)
+  );
+}
+
+async function prefetchRatchetSessionUnlocked(params: {
   userId: string;
   identityPrivateKey: string;
   convId: string;
@@ -134,6 +178,24 @@ export async function encryptForConversation(params: {
   aad: string;
   signature: string;
 }> {
+  return withRatchetSessionLock(params.user.id, params.conv.id, () =>
+    encryptForConversationUnlocked(params)
+  );
+}
+
+async function encryptForConversationUnlocked(params: {
+  user: AuthSessionUser;
+  privateKeys: DecryptedPrivateKeys;
+  conv: ConversationSummary;
+  convKey: CryptoKey;
+  clientMsgId: string;
+  payload: DecryptedMessagePayload;
+}): Promise<{
+  ciphertext: string;
+  iv: string;
+  aad: string;
+  signature: string;
+}> {
   const { user, privateKeys, conv, convKey, clientMsgId, payload } = params;
   const aad = `${conv.id}:${user.id}:${clientMsgId}`;
   const plaintextBytes = new TextEncoder().encode(JSON.stringify(payload));
@@ -192,6 +254,18 @@ export async function encryptForConversation(params: {
 }
 
 export async function decryptForConversation(params: {
+  user: AuthSessionUser;
+  privateKeys: DecryptedPrivateKeys;
+  conv: ConversationSummary;
+  convKey: CryptoKey;
+  record: EncryptedMessageRecord;
+}): Promise<{ payload: DecryptedMessagePayload; signatureValid: boolean }> {
+  return withRatchetSessionLock(params.user.id, params.conv.id, () =>
+    decryptForConversationUnlocked(params)
+  );
+}
+
+async function decryptForConversationUnlocked(params: {
   user: AuthSessionUser;
   privateKeys: DecryptedPrivateKeys;
   conv: ConversationSummary;
@@ -296,4 +370,42 @@ export async function decryptForConversation(params: {
   const payload = JSON.parse(new TextDecoder().decode(plaintextBytes)) as DecryptedMessagePayload;
   await cacheDecryptedMessage(user.id, conv.id, record.clientMsgId, payload);
   return { payload, signatureValid };
+}
+
+
+/**
+ * Decrypt a conversation batch under one lock and in message order. Keeping
+ * the whole batch atomic prevents another refresh/realtime callback from
+ * interleaving ratchet state updates between adjacent messages.
+ */
+export async function decryptBatchForConversation(params: {
+  user: AuthSessionUser;
+  privateKeys: DecryptedPrivateKeys;
+  conv: ConversationSummary;
+  convKey: CryptoKey;
+  records: EncryptedMessageRecord[];
+}): Promise<PromiseSettledResult<{ payload: DecryptedMessagePayload; signatureValid: boolean }>[]> {
+  const { user, conv, records } = params;
+  return withRatchetSessionLock(user.id, conv.id, async () => {
+    const ordered = records
+      .map((record, index) => ({ record, index }))
+      .sort((a, b) => {
+        const timeDelta = new Date(a.record.createdAt).getTime() - new Date(b.record.createdAt).getTime();
+        return timeDelta || a.index - b.index;
+      });
+    const results: PromiseSettledResult<{ payload: DecryptedMessagePayload; signatureValid: boolean }>[] =
+      new Array(records.length);
+
+    for (const { record, index } of ordered) {
+      try {
+        results[index] = {
+          status: 'fulfilled',
+          value: await decryptForConversationUnlocked({ ...params, record }),
+        };
+      } catch (reason) {
+        results[index] = { status: 'rejected', reason };
+      }
+    }
+    return results;
+  });
 }
