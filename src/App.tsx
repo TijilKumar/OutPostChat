@@ -18,7 +18,7 @@ import {
 import { apiFetch } from './lib/api';
 import { verifyOrPinPeerKey } from './lib/keyPinning';
 import {
-  decryptForConversation,
+  decryptBatchForConversation,
   ensureLocalPrekeysPublished,
   prefetchRatchetSession,
 } from './lib/messageCrypto';
@@ -154,41 +154,41 @@ export function App() {
       const convKey = needsDecrypt ? await ensureConversationKey(conv.id, conv.peer) : null;
       if (needsDecrypt && !convKey) return records;
 
-      return Promise.all(
-        records.map(async (r) => {
-          const prev = existingById.get(r.id);
-          if (
-            prev &&
-            prev.decrypted &&
-            prev.ciphertext === r.ciphertext &&
-            Boolean(prev.isEdited) === Boolean(r.isEdited) &&
-            (prev.editedAt ?? null) === (r.editedAt ?? null)
-          ) {
-            return {
-              ...r,
-              decrypted: prev.decrypted,
-              signatureValid: prev.signatureValid,
-              decryptionError: prev.decryptionError,
-            };
-          }
-          try {
-            const dec = await decryptForConversation({
-              user,
-              privateKeys,
-              conv,
-              convKey: convKey as CryptoKey,
-              record: r,
-            });
-            return { ...r, decrypted: dec.payload, signatureValid: dec.signatureValid };
-          } catch {
-            return {
-              ...r,
-              signatureValid: false,
-              decryptionError: 'Unable to verify signature or decrypt ciphertext',
-            };
-          }
-        })
-      );
+      const orderedResults = await decryptBatchForConversation({
+        user,
+        privateKeys,
+        conv,
+        convKey: convKey as CryptoKey,
+        records,
+      });
+
+      return records.map((r, index) => {
+        const prev = existingById.get(r.id);
+        if (
+          prev &&
+          prev.decrypted &&
+          prev.ciphertext === r.ciphertext &&
+          Boolean(prev.isEdited) === Boolean(r.isEdited) &&
+          (prev.editedAt ?? null) === (r.editedAt ?? null)
+        ) {
+          return {
+            ...r,
+            decrypted: prev.decrypted,
+            signatureValid: prev.signatureValid,
+            decryptionError: prev.decryptionError,
+          };
+        }
+
+        const result = orderedResults[index];
+        if (result.status === 'fulfilled') {
+          return { ...r, decrypted: result.value.payload, signatureValid: result.value.signatureValid };
+        }
+        return {
+          ...r,
+          signatureValid: false,
+          decryptionError: 'Unable to verify signature or decrypt ciphertext',
+        };
+      });
     },
     [user, privateKeys, ensureConversationKey]
   );
