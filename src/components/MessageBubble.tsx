@@ -172,7 +172,7 @@ function isSafeTenorProxyUrl(url?: string): boolean {
   return Boolean(url && url.startsWith('/api/media/tenor-asset?url='));
 }
 
-export const MessageBubble: React.FC<MessageBubbleProps> = ({
+const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
   message,
   isOwn,
   isGroupStart,
@@ -942,3 +942,14 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
     </div>
   );
 };
+
+export const MessageBubble = React.memo(
+  MessageBubbleComponent,
+  (prev, next) =>
+    prev.message === next.message &&
+    prev.isOwn === next.isOwn &&
+    prev.isGroupStart === next.isGroupStart &&
+    prev.isGroupEnd === next.isGroupEnd &&
+    prev.isHighlighted === next.isHighlighted &&
+    prev.peerDisplayName === next.peerDisplayName
+);

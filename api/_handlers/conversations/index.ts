@@ -22,9 +22,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   if (req.method === 'GET') {
-    await purgeExpiredData();
     if (isSupabaseConfigured()) {
+      void purgeExpiredData().catch(() => {});
       const sb = getSupabaseAdmin();
+      const nowIso = new Date().toISOString();
       const { data: convs, error } = await sb
         .from('conversations')
         .select('*')
@@ -37,75 +38,112 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const peerIds = convs.map((c) =>
         c.participant_a === auth.user.id ? c.participant_b : c.participant_a
       );
-      const { data: peers } = await sb
-        .from('users')
-        .select('id, username, display_name, bio, avatar_url, role, identity_public_key, signing_public_key, last_seen_at')
-        .in('id', peerIds);
+      const convIds = convs.map((c) => c.id);
+
+      const [{ data: peers }, { data: recentMsgs }, { data: unreadRows }] = await Promise.all([
+        sb
+          .from('users')
+          .select('id, username, display_name, bio, avatar_url, role, identity_public_key, signing_public_key, last_seen_at')
+          .in('id', peerIds),
+        sb
+          .from('messages')
+          .select('*')
+          .in('conversation_id', convIds)
+          .gt('expires_at', nowIso)
+          .not('deleted_for_users', 'cs', `{${auth.user.id}}`)
+          .order('created_at', { ascending: false })
+          .limit(500),
+        sb
+          .from('messages')
+          .select('conversation_id')
+          .in('conversation_id', convIds)
+          .neq('sender_id', auth.user.id)
+          .neq('status', 'read')
+          .gt('expires_at', nowIso)
+          .not('deleted_for_users', 'cs', `{${auth.user.id}}`),
+      ]);
 
       const peerMap = new Map((peers ?? []).map((p) => [p.id, p]));
+      const lastMsgByConv = new Map<string, (typeof recentMsgs extends Array<infer T> | null ? T : never)>();
+      for (const m of recentMsgs ?? []) {
+        if (!lastMsgByConv.has(m.conversation_id)) {
+          lastMsgByConv.set(m.conversation_id, m);
+        }
+      }
 
-      const results = await Promise.all(
-        convs.map(async (c) => {
-          const peerId = c.participant_a === auth.user.id ? c.participant_b : c.participant_a;
-          const peer = peerMap.get(peerId);
-          if (!peer) return null;
+      // Only query individual fallback if some conversation's latest message fell outside the top-500 slice
+      const missingConvIds =
+        (recentMsgs?.length ?? 0) >= 500
+          ? convIds.filter((id) => !lastMsgByConv.has(id))
+          : [];
+      if (missingConvIds.length > 0) {
+        const missingResults = await Promise.all(
+          missingConvIds.map((id) =>
+            sb
+              .from('messages')
+              .select('*')
+              .eq('conversation_id', id)
+              .gt('expires_at', nowIso)
+              .not('deleted_for_users', 'cs', `{${auth.user.id}}`)
+              .order('created_at', { ascending: false })
+              .limit(1)
+          )
+        );
+        for (const r of missingResults) {
+          const lm = r.data?.[0];
+          if (lm) lastMsgByConv.set(lm.conversation_id, lm);
+        }
+      }
 
-          const { data: lastMsgs } = await sb
-            .from('messages')
-            .select('*')
-            .eq('conversation_id', c.id)
-            .not('deleted_for_users', 'cs', `{${auth.user.id}}`)
-            .order('created_at', { ascending: false })
-            .limit(1);
+      const unreadByConv = new Map<string, number>();
+      for (const row of unreadRows ?? []) {
+        unreadByConv.set(row.conversation_id, (unreadByConv.get(row.conversation_id) ?? 0) + 1);
+      }
 
-          const { count: unreadCount } = await sb
-            .from('messages')
-            .select('id', { count: 'exact', head: true })
-            .eq('conversation_id', c.id)
-            .neq('sender_id', auth.user.id)
-            .neq('status', 'read')
-            .not('deleted_for_users', 'cs', `{${auth.user.id}}`);
+      const results = convs.map((c) => {
+        const peerId = c.participant_a === auth.user.id ? c.participant_b : c.participant_a;
+        const peer = peerMap.get(peerId);
+        if (!peer) return null;
 
-          const lm = lastMsgs?.[0] ?? null;
-          return {
-            id: c.id,
-            peer: {
-              id: peer.id,
-              username: peer.username,
-              displayName: peer.display_name,
-              bio: peer.bio,
-              avatarUrl: peer.avatar_url,
-              isVerified: peer.username === 'blaze' || peer.role === 'SUPER_ADMIN',
-              identityPublicKey: peer.identity_public_key,
-              signingPublicKey: peer.signing_public_key,
-              lastSeenAt: peer.last_seen_at,
-            },
-            disappearingSeconds: c.disappearing_seconds,
-            lastMessageAt: c.last_message_at,
-            unreadCount: unreadCount ?? 0,
-            lastMessage: lm
-              ? {
-                  id: lm.id,
-                  conversationId: lm.conversation_id,
-                  senderId: lm.sender_id,
-                  clientMsgId: lm.client_msg_id,
-                  ciphertext: lm.ciphertext,
-                  iv: lm.iv,
-                  aad: lm.aad,
-                  signature: lm.signature,
-                  mediaStoragePath: lm.media_storage_path,
-                  mediaSizeBytes: Number(lm.media_size_bytes ?? 0),
-                  isEdited: lm.is_edited,
-                  editedAt: lm.edited_at,
-                  status: lm.status,
-                  reactions: lm.reactions ?? {},
-                  expiresAt: lm.expires_at,
-                  createdAt: lm.created_at,
-                }
-              : null,
-          };
-        })
-      );
+        const lm = lastMsgByConv.get(c.id) ?? null;
+        return {
+          id: c.id,
+          peer: {
+            id: peer.id,
+            username: peer.username,
+            displayName: peer.display_name,
+            bio: peer.bio,
+            avatarUrl: peer.avatar_url,
+            isVerified: peer.username === 'blaze' || peer.role === 'SUPER_ADMIN',
+            identityPublicKey: peer.identity_public_key,
+            signingPublicKey: peer.signing_public_key,
+            lastSeenAt: peer.last_seen_at,
+          },
+          disappearingSeconds: c.disappearing_seconds,
+          lastMessageAt: c.last_message_at,
+          unreadCount: unreadByConv.get(c.id) ?? 0,
+          lastMessage: lm
+            ? {
+                id: lm.id,
+                conversationId: lm.conversation_id,
+                senderId: lm.sender_id,
+                clientMsgId: lm.client_msg_id,
+                ciphertext: lm.ciphertext,
+                iv: lm.iv,
+                aad: lm.aad,
+                signature: lm.signature,
+                mediaStoragePath: lm.media_storage_path,
+                mediaSizeBytes: Number(lm.media_size_bytes ?? 0),
+                isEdited: lm.is_edited,
+                editedAt: lm.edited_at,
+                status: lm.status,
+                reactions: lm.reactions ?? {},
+                expiresAt: lm.expires_at,
+                createdAt: lm.created_at,
+              }
+            : null,
+        };
+      });
 
       return res.status(200).json({ conversations: results.filter(Boolean) });
     }

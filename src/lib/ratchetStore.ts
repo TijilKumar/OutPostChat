@@ -13,11 +13,14 @@ export interface LocalPrekeyStore {
 
 const DB_NAME = 'outpostchat_ratchet_v3';
 const STORE_NAME = 'vault';
-const memoryFallback = new Map<string, unknown>();
+const memoryCache = new Map<string, unknown>();
+let cachedDbPromise: Promise<IDBDatabase | null> | null = null;
 
 function openDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
-  return new Promise((resolve) => {
+  if (cachedDbPromise) return cachedDbPromise;
+
+  cachedDbPromise = new Promise((resolve) => {
     try {
       const req = indexedDB.open(DB_NAME, 1);
       req.onupgradeneeded = () => {
@@ -26,7 +29,45 @@ function openDb(): Promise<IDBDatabase | null> {
           db.createObjectStore(STORE_NAME);
         }
       };
-      req.onsuccess = () => resolve(req.result);
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onclose = () => {
+          cachedDbPromise = null;
+        };
+        resolve(db);
+      };
+      req.onerror = () => {
+        cachedDbPromise = null;
+        resolve(null);
+      };
+    } catch {
+      cachedDbPromise = null;
+      resolve(null);
+    }
+  });
+
+  return cachedDbPromise;
+}
+
+async function idbGet<T>(key: string): Promise<T | null> {
+  if (memoryCache.has(key)) {
+    return (memoryCache.get(key) as T | undefined) ?? null;
+  }
+  const db = await openDb();
+  if (!db) {
+    return null;
+  }
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).get(key);
+      req.onsuccess = () => {
+        const val = (req.result as T | undefined) ?? null;
+        if (val !== null) {
+          memoryCache.set(key, val);
+        }
+        resolve(val);
+      };
       req.onerror = () => resolve(null);
     } catch {
       resolve(null);
@@ -34,55 +75,48 @@ function openDb(): Promise<IDBDatabase | null> {
   });
 }
 
-async function idbGet<T>(key: string): Promise<T | null> {
-  const db = await openDb();
-  if (!db) {
-    return (memoryFallback.get(key) as T | undefined) ?? null;
-  }
-  return new Promise((resolve) => {
-    const tx = db.transaction(STORE_NAME, 'readonly');
-    const req = tx.objectStore(STORE_NAME).get(key);
-    req.onsuccess = () => resolve((req.result as T | undefined) ?? null);
-    req.onerror = () => resolve(null);
-  });
-}
-
 async function idbSet(key: string, value: unknown): Promise<void> {
+  memoryCache.set(key, value);
   const db = await openDb();
-  if (!db) {
-    memoryFallback.set(key, value);
-    return;
-  }
+  if (!db) return;
   await new Promise<void>((resolve) => {
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    tx.objectStore(STORE_NAME).put(value, key);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => resolve();
+    try {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).put(value, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
   });
 }
 
 async function idbDeletePrefix(prefix: string): Promise<void> {
-  for (const k of Array.from(memoryFallback.keys())) {
-    if (k.startsWith(prefix)) memoryFallback.delete(k);
+  for (const k of Array.from(memoryCache.keys())) {
+    if (k.startsWith(prefix)) memoryCache.delete(k);
   }
   const db = await openDb();
   if (!db) return;
   await new Promise<void>((resolve) => {
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    const store = tx.objectStore(STORE_NAME);
-    const req = store.openCursor();
-    req.onsuccess = () => {
-      const cursor = req.result;
-      if (cursor) {
-        if (String(cursor.key).startsWith(prefix)) {
-          cursor.delete();
+    try {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      const req = store.openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (cursor) {
+          if (String(cursor.key).startsWith(prefix)) {
+            cursor.delete();
+          }
+          cursor.continue();
+        } else {
+          resolve();
         }
-        cursor.continue();
-      } else {
-        resolve();
-      }
-    };
-    req.onerror = () => resolve();
+      };
+      req.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
   });
 }
 

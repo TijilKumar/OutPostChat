@@ -345,46 +345,25 @@ export async function isDeviceOrIpBanned(
 
   if (isSupabaseConfigured()) {
     const sb = getSupabaseAdmin();
-    const checks: Array<PromiseLike<{ data: { id: string } | null }>> = [
-      sb
-        .from('banned_identifiers')
-        .select('id')
-        .eq('kind', 'ip_hash')
-        .eq('value', sig.ipHash)
-        .maybeSingle(),
-    ];
-    if (sig.deviceIdHash) {
-      checks.push(
-        sb
-          .from('banned_identifiers')
-          .select('id')
-          .eq('kind', 'device_id')
-          .eq('value', sig.deviceIdHash)
-          .maybeSingle()
-      );
-    }
-    if (sig.deviceFpHash) {
-      checks.push(
-        sb
-          .from('banned_identifiers')
-          .select('id')
-          .eq('kind', 'device_fp')
-          .eq('value', sig.deviceFpHash)
-          .maybeSingle()
-      );
-    }
-    if (username) {
-      checks.push(
-        sb
-          .from('banned_identifiers')
-          .select('id')
-          .eq('kind', 'username')
-          .eq('value', username.trim().toLowerCase())
-          .maybeSingle()
-      );
-    }
-    const results = await Promise.all(checks);
-    return results.some((r) => Boolean(r.data));
+    const values: string[] = [sig.ipHash];
+    if (sig.deviceIdHash) values.push(sig.deviceIdHash);
+    if (sig.deviceFpHash) values.push(sig.deviceFpHash);
+    const normUser = username ? username.trim().toLowerCase() : null;
+    if (normUser) values.push(normUser);
+
+    const { data: matches } = await sb
+      .from('banned_identifiers')
+      .select('kind, value')
+      .in('value', values);
+
+    if (!matches || matches.length === 0) return false;
+    return matches.some(
+      (b) =>
+        (b.kind === 'ip_hash' && b.value === sig.ipHash) ||
+        (sig.deviceIdHash !== null && b.kind === 'device_id' && b.value === sig.deviceIdHash) ||
+        (sig.deviceFpHash !== null && b.kind === 'device_fp' && b.value === sig.deviceFpHash) ||
+        (normUser !== null && b.kind === 'username' && b.value === normUser)
+    );
   }
 
   const db = getSandboxDb();
@@ -571,19 +550,25 @@ export async function authenticateRequest(
   const rawToken = parseSessionCookie(req.cookies?.[SESSION_COOKIE]);
   if (!rawToken) return null;
   const tokenHash = sha256Hex(rawToken);
-  if (await isDeviceOrIpBanned(req)) {
-    return null;
-  }
-
   if (isSupabaseConfigured()) {
     const sb = getSupabaseAdmin();
 
-    const { data: session } = await sb
-      .from('sessions')
-      .select('id, user_id, expires_at, revoked_at')
-      .eq('token_hash', tokenHash)
-      .maybeSingle();
+    const [banned, sessionRes, sysRes] = await Promise.all([
+      isDeviceOrIpBanned(req),
+      sb
+        .from('sessions')
+        .select('id, user_id, expires_at, revoked_at')
+        .eq('token_hash', tokenHash)
+        .maybeSingle(),
+      sb
+        .from('system_settings')
+        .select('maintenance_mode')
+        .eq('id', 1)
+        .maybeSingle(),
+    ]);
 
+    if (banned) return null;
+    const session = sessionRes.data;
     if (!session || session.revoked_at || new Date(session.expires_at).getTime() <= Date.now()) {
       return null;
     }
@@ -598,11 +583,7 @@ export async function authenticateRequest(
 
     if (!user || user.is_banned) return null;
 
-    const { data: sys } = await sb
-      .from('system_settings')
-      .select('maintenance_mode')
-      .eq('id', 1)
-      .maybeSingle();
+    const sys = sysRes.data;
     if (sys?.maintenance_mode && !(user.username === 'blaze' && user.role === 'SUPER_ADMIN')) {
       return null;
     }

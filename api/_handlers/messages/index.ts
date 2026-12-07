@@ -27,14 +27,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   if (req.method === 'GET') {
-    await purgeExpiredData();
     const conversationId = String(req.query.conversationId ?? '');
     if (!/^[0-9a-f-]{36}$/i.test(conversationId)) {
       return res.status(400).json({ error: 'Invalid conversationId' });
     }
 
     if (isSupabaseConfigured()) {
+      void purgeExpiredData().catch(() => {});
       const sb = getSupabaseAdmin();
+      const nowIso = new Date().toISOString();
       const { data: conv } = await sb
         .from('conversations')
         .select('id, participant_a, participant_b')
@@ -46,17 +47,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return res.status(404).json({ error: 'Conversation not found' });
       }
 
-      // Purge expired disappearing messages in this conversation
-      await sb
+      // Purge expired disappearing messages in background while filtering on SELECT
+      void sb
         .from('messages')
         .delete()
         .eq('conversation_id', conversationId)
-        .lt('expires_at', new Date().toISOString());
+        .lt('expires_at', nowIso);
 
       const { data: rows, error } = await sb
         .from('messages')
         .select('*')
         .eq('conversation_id', conversationId)
+        .gt('expires_at', nowIso)
         .not('deleted_for_users', 'cs', `{${auth.user.id}}`)
         .order('created_at', { ascending: true })
         .limit(200);
@@ -191,17 +193,23 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return res.status(500).json({ error: 'Failed to persist encrypted message' });
       }
 
-      await sb
-        .from('conversations')
-        .update({ last_message_at: now.toISOString() })
-        .eq('id', body.conversationId);
+      const postUpdates: Array<PromiseLike<unknown>> = [
+        sb
+          .from('conversations')
+          .update({ last_message_at: now.toISOString() })
+          .eq('id', body.conversationId),
+      ];
 
       if (mediaBytes > 0) {
-        await sb
-          .from('users')
-          .update({ storage_bytes_used: auth.user.storageBytesUsed + mediaBytes })
-          .eq('id', auth.user.id);
+        postUpdates.push(
+          sb
+            .from('users')
+            .update({ storage_bytes_used: auth.user.storageBytesUsed + mediaBytes })
+            .eq('id', auth.user.id)
+        );
       }
+
+      await Promise.all(postUpdates);
 
       const recipientId =
         conv.participant_a === auth.user.id ? conv.participant_b : conv.participant_a;

@@ -34,6 +34,36 @@ import {
 } from './ratchetStore';
 
 let prekeySyncInFlight: Promise<void> | null = null;
+const negativePrekeyCache = new Map<string, number>();
+
+export async function prefetchRatchetSession(params: {
+  userId: string;
+  identityPrivateKey: string;
+  convId: string;
+  peerId: string;
+}): Promise<void> {
+  const existing = await getRatchetSession(params.userId, params.convId);
+  if (existing) return;
+  const cachedMiss = negativePrekeyCache.get(params.peerId);
+  if (cachedMiss && Date.now() - cachedMiss < 60_000) return;
+
+  try {
+    const res = await apiFetch<{ available: boolean; bundle?: PrekeyBundle }>(
+      `/api/keys/prekeys?userId=${encodeURIComponent(params.peerId)}`
+    );
+    if (res.available && res.bundle) {
+      const session = await initSenderRatchetSession({
+        myIdentityPrivateKeyBase64: params.identityPrivateKey,
+        peerBundle: res.bundle,
+      });
+      await saveRatchetSession(params.userId, params.convId, session);
+    } else {
+      negativePrekeyCache.set(params.peerId, Date.now());
+    }
+  } catch {
+    // Ignore prefetch errors
+  }
+}
 
 export async function ensureLocalPrekeysPublished(
   userId: string,
@@ -110,18 +140,23 @@ export async function encryptForConversation(params: {
 
   let session = await getRatchetSession(user.id, conv.id);
   if (!session) {
-    try {
-      const res = await apiFetch<{ available: boolean; bundle?: PrekeyBundle }>(
-        `/api/keys/prekeys?userId=${encodeURIComponent(conv.peer.id)}`
-      );
-      if (res.available && res.bundle) {
-        session = await initSenderRatchetSession({
-          myIdentityPrivateKeyBase64: privateKeys.identityPrivateKey,
-          peerBundle: res.bundle,
-        });
+    const cachedMiss = negativePrekeyCache.get(conv.peer.id);
+    if (!cachedMiss || Date.now() - cachedMiss >= 60_000) {
+      try {
+        const res = await apiFetch<{ available: boolean; bundle?: PrekeyBundle }>(
+          `/api/keys/prekeys?userId=${encodeURIComponent(conv.peer.id)}`
+        );
+        if (res.available && res.bundle) {
+          session = await initSenderRatchetSession({
+            myIdentityPrivateKeyBase64: privateKeys.identityPrivateKey,
+            peerBundle: res.bundle,
+          });
+        } else {
+          negativePrekeyCache.set(conv.peer.id, Date.now());
+        }
+      } catch {
+        // Fallback to v2 if prekey fetch fails
       }
-    } catch {
-      // Fallback to v2 if prekey fetch fails
     }
   }
 

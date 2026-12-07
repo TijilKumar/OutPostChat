@@ -20,6 +20,7 @@ import { verifyOrPinPeerKey } from './lib/keyPinning';
 import {
   decryptForConversation,
   ensureLocalPrekeysPublished,
+  prefetchRatchetSession,
 } from './lib/messageCrypto';
 import { registerServiceWorkerAndPush } from './lib/pushClient';
 import { isRealtimeConfigured } from './lib/supabaseClient';
@@ -134,18 +135,48 @@ export function App() {
 
   const decryptRecordsForConv = useCallback(
     async (conv: ConversationSummary, records: EncryptedMessageRecord[]): Promise<ChatMessage[]> => {
-      if (!user || !privateKeys) return records;
-      const convKey = await ensureConversationKey(conv.id, conv.peer);
-      if (!convKey) return records;
+      if (!user || !privateKeys || records.length === 0) return records;
+
+      // Reuse already-decrypted messages when ciphertext and edit state haven't changed
+      const existingList = useAppStore.getState().messagesByConv[conv.id] ?? [];
+      const existingById = new Map(existingList.map((m) => [m.id, m]));
+      const needsDecrypt = records.some((r) => {
+        const prev = existingById.get(r.id);
+        return !(
+          prev &&
+          prev.decrypted &&
+          prev.ciphertext === r.ciphertext &&
+          Boolean(prev.isEdited) === Boolean(r.isEdited) &&
+          (prev.editedAt ?? null) === (r.editedAt ?? null)
+        );
+      });
+
+      const convKey = needsDecrypt ? await ensureConversationKey(conv.id, conv.peer) : null;
+      if (needsDecrypt && !convKey) return records;
 
       return Promise.all(
         records.map(async (r) => {
+          const prev = existingById.get(r.id);
+          if (
+            prev &&
+            prev.decrypted &&
+            prev.ciphertext === r.ciphertext &&
+            Boolean(prev.isEdited) === Boolean(r.isEdited) &&
+            (prev.editedAt ?? null) === (r.editedAt ?? null)
+          ) {
+            return {
+              ...r,
+              decrypted: prev.decrypted,
+              signatureValid: prev.signatureValid,
+              decryptionError: prev.decryptionError,
+            };
+          }
           try {
             const dec = await decryptForConversation({
               user,
               privateKeys,
               conv,
-              convKey,
+              convKey: convKey as CryptoKey,
               record: r,
             });
             return { ...r, decrypted: dec.payload, signatureValid: dec.signatureValid };
@@ -286,6 +317,12 @@ export function App() {
   const loadMessagesForConversation = useCallback(
     async (conv: ConversationSummary) => {
       if (!user || !privateKeys || conv.isBot) return;
+      void prefetchRatchetSession({
+        userId: user.id,
+        identityPrivateKey: privateKeys.identityPrivateKey,
+        convId: conv.id,
+        peerId: conv.peer.id,
+      });
       try {
         const res = await apiFetch<{ messages: EncryptedMessageRecord[] }>(
           `/api/messages?conversationId=${encodeURIComponent(conv.id)}`

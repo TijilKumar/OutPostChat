@@ -137,6 +137,10 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const docInputRef = useRef<HTMLInputElement | null>(null);
   const typingTimeoutRef = useRef<number | null>(null);
+  const lastTypingSentRef = useRef<number>(0);
+  const markingReadIdsRef = useRef<Set<string>>(new Set());
+  const lastScrolledConvRef = useRef<string | null>(null);
+  const prevMsgCountRef = useRef<number>(0);
   const viewOnceScheduledRef = useRef<Set<string>>(new Set());
   const edgeSwipeRef = useRef<{ x: number; y: number } | null>(null);
 
@@ -182,14 +186,50 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   }, [drawerTab, tenorQuery]);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [conversation?.id, rawMessages.length]);
+    const convId = conversation?.id ?? null;
+    if (!convId) {
+      lastScrolledConvRef.current = null;
+      prevMsgCountRef.current = 0;
+      return;
+    }
+
+    const container = scrollContainerRef.current;
+    const switchedConv = lastScrolledConvRef.current !== convId;
+    const prevCount = prevMsgCountRef.current;
+    const newCount = rawMessages.length;
+
+    if (switchedConv) {
+      lastScrolledConvRef.current = convId;
+      prevMsgCountRef.current = newCount;
+      if (container) {
+        container.scrollTop = container.scrollHeight;
+      }
+      requestAnimationFrame(() => {
+        if (scrollContainerRef.current) {
+          scrollContainerRef.current.scrollTop = scrollContainerRef.current.scrollHeight;
+        }
+      });
+      return;
+    }
+
+    prevMsgCountRef.current = newCount;
+    if (newCount > prevCount && container) {
+      const dist = container.scrollHeight - container.scrollTop - container.clientHeight;
+      const lastMsg = rawMessages[newCount - 1];
+      const isOwnNew = lastMsg?.senderId === user?.id;
+      if (isOwnNew || dist < 240) {
+        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+      }
+    }
+  }, [conversation?.id, rawMessages.length, user?.id, rawMessages]);
 
   // Mark unread peer messages as read + schedule View-Once burn (10s after read)
   useEffect(() => {
     if (!conversation || !user || conversation.isBot) return;
     const unread = rawMessages.filter((m) => m.senderId !== user.id && m.status !== 'read');
     for (const m of unread) {
+      if (markingReadIdsRef.current.has(m.id)) continue;
+      markingReadIdsRef.current.add(m.id);
       void apiFetch(`/api/messages/${m.id}`, {
         method: 'PATCH',
         body: JSON.stringify({ action: 'status', status: 'read' }),
@@ -202,7 +242,9 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             status: 'read',
           } as never);
         })
-        .catch(() => {});
+        .catch(() => {
+          markingReadIdsRef.current.delete(m.id);
+        });
     }
 
     for (const m of rawMessages) {
@@ -239,28 +281,16 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     payload: DecryptedMessagePayload
   ) => {
     if (!user || !privateKeys) return;
-    const convKey = await ensureConversationKey(targetConv.id, targetConv.peer);
-    if (!convKey) return;
-
     const clientMsgId = crypto.randomUUID();
-    const env = await encryptForConversation({
-      user,
-      privateKeys,
-      conv: targetConv,
-      convKey,
-      clientMsgId,
-      payload,
-    });
-
     const optimistic: ChatMessage = {
       id: clientMsgId,
       conversationId: targetConv.id,
       senderId: user.id,
       clientMsgId,
-      ciphertext: env.ciphertext,
-      iv: env.iv,
-      aad: env.aad,
-      signature: env.signature,
+      ciphertext: '',
+      iv: '',
+      aad: '',
+      signature: '',
       mediaStoragePath: payload.media?.storagePath ?? null,
       mediaSizeBytes: payload.media?.sizeBytes ?? 0,
       isEdited: false,
@@ -272,29 +302,49 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     };
     appendOrUpdateMessage(targetConv.id, optimistic);
 
-    const res = await apiFetch<{ message: EncryptedMessageRecord }>('/api/messages', {
-      method: 'POST',
-      body: JSON.stringify({
-        conversationId: targetConv.id,
+    try {
+      const convKey = await ensureConversationKey(targetConv.id, targetConv.peer);
+      if (!convKey) {
+        removeMessage(targetConv.id, clientMsgId);
+        return;
+      }
+
+      const env = await encryptForConversation({
+        user,
+        privateKeys,
+        conv: targetConv,
+        convKey,
         clientMsgId,
-        ciphertext: env.ciphertext,
-        iv: env.iv,
-        aad: env.aad,
-        signature: env.signature,
-        mediaStoragePath: payload.media?.storagePath ?? null,
-        mediaSizeBytes: payload.media?.sizeBytes ?? 0,
-      }),
-    });
-    const saved: ChatMessage = {
-      ...res.message,
-      decrypted: payload,
-      signatureValid: true,
-    };
-    appendOrUpdateMessage(targetConv.id, saved);
-    broadcastToConv(targetConv.id, {
-      event: 'msg:new',
-      record: res.message,
-    } as never);
+        payload,
+      });
+
+      const res = await apiFetch<{ message: EncryptedMessageRecord }>('/api/messages', {
+        method: 'POST',
+        body: JSON.stringify({
+          conversationId: targetConv.id,
+          clientMsgId,
+          ciphertext: env.ciphertext,
+          iv: env.iv,
+          aad: env.aad,
+          signature: env.signature,
+          mediaStoragePath: payload.media?.storagePath ?? null,
+          mediaSizeBytes: payload.media?.sizeBytes ?? 0,
+        }),
+      });
+      const saved: ChatMessage = {
+        ...res.message,
+        decrypted: payload,
+        signatureValid: true,
+      };
+      appendOrUpdateMessage(targetConv.id, saved);
+      broadcastToConv(targetConv.id, {
+        event: 'msg:new',
+        record: res.message,
+      } as never);
+    } catch (err) {
+      removeMessage(targetConv.id, clientMsgId);
+      throw err;
+    }
   };
 
   const sendEncryptedPayload = async (payload: DecryptedMessagePayload) => {
@@ -396,13 +446,25 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const handleTypingChange = (val: string) => {
     setText(val);
     if (!conversation || !user) return;
-    broadcastToConv(conversation.id, {
-      event: 'typing',
-      senderId: user.id,
-      isTyping: val.length > 0,
-    } as never);
+    const now = Date.now();
+    if (val.length === 0) {
+      lastTypingSentRef.current = 0;
+      broadcastToConv(conversation.id, {
+        event: 'typing',
+        senderId: user.id,
+        isTyping: false,
+      } as never);
+    } else if (now - lastTypingSentRef.current >= 1500) {
+      lastTypingSentRef.current = now;
+      broadcastToConv(conversation.id, {
+        event: 'typing',
+        senderId: user.id,
+        isTyping: true,
+      } as never);
+    }
     if (typingTimeoutRef.current) window.clearTimeout(typingTimeoutRef.current);
     typingTimeoutRef.current = window.setTimeout(() => {
+      lastTypingSentRef.current = 0;
       broadcastToConv(conversation.id, {
         event: 'typing',
         senderId: user.id,

@@ -70,7 +70,6 @@ body,
 
 .tg-scroll {
   -webkit-overflow-scrolling: touch;
-  scroll-behavior: smooth;
 }
 
 .tabular-nums {
