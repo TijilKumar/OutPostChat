@@ -1,0 +1,311 @@
+import crypto from 'node:crypto';
+import type { VercelRequest, VercelResponse } from '@vercel/node';
+import { z } from 'zod';
+import { sendPrivacySafePush } from '../_lib/push';
+import { checkRateLimit } from '../_lib/ratelimit';
+import { MAX_RETENTION_MS } from '../_lib/retention';
+import {
+  requireBlazeAdmin,
+  verifyBase32Totp,
+  verifyCsrfAndOrigin,
+  verifyPasswordArgon2id,
+} from '../_lib/security';
+import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from '../_lib/supabase';
+
+const adminActionSchema = z.discriminatedUnion('action', [
+  z.object({
+    action: z.literal('ban_user'),
+    targetUsername: z.string().trim().toLowerCase().min(3).max(24),
+    reason: z.string().trim().max(200).optional(),
+    reauthProof: z.string().min(32).max(128),
+    totpCode: z.string().optional(),
+  }),
+  z.object({
+    action: z.literal('unban_user'),
+    targetUsername: z.string().trim().toLowerCase().min(3).max(24),
+    reauthProof: z.string().min(32).max(128),
+    totpCode: z.string().optional(),
+  }),
+  z.object({
+    action: z.literal('force_logout'),
+    targetUsername: z.string().trim().toLowerCase().min(3).max(24),
+    reauthProof: z.string().min(32).max(128),
+    totpCode: z.string().optional(),
+  }),
+  z.object({
+    action: z.literal('ban_ip_hash'),
+    ipHash: z.string().trim().regex(/^[a-f0-9]{64}$/i, 'Invalid SHA/HMAC IP hash'),
+    reason: z.string().trim().max(200).optional(),
+    reauthProof: z.string().min(32).max(128),
+    totpCode: z.string().optional(),
+  }),
+  z.object({
+    action: z.literal('unban_identifier'),
+    banId: z.string().uuid(),
+    reauthProof: z.string().min(32).max(128),
+    totpCode: z.string().optional(),
+  }),
+  z.object({
+    action: z.literal('update_settings'),
+    maintenanceMode: z.boolean().optional(),
+    registrationOpen: z.boolean().optional(),
+    broadcastBanner: z.string().max(280).optional(),
+    reauthProof: z.string().min(32).max(128),
+    totpCode: z.string().optional(),
+  }),
+  z.object({
+    action: z.literal('send_bot_announcement'),
+    text: z.string().trim().min(1).max(1000),
+    reauthProof: z.string().min(32).max(128),
+    totpCode: z.string().optional(),
+  }),
+]);
+
+export default async function handler(req: VercelRequest, res: VercelResponse) {
+  if (req.method !== 'POST') {
+    return res.status(404).json({ error: 'Not found' });
+  }
+
+  // Strictly returns 404 for anyone other than `blaze`
+  const auth = await requireBlazeAdmin(req, res);
+  if (!auth) return;
+
+  if (!verifyCsrfAndOrigin(req)) {
+    return res.status(403).json({ error: 'Invalid CSRF token or origin' });
+  }
+
+  const rl = await checkRateLimit('admin', auth.user.id);
+  if (!rl.success) {
+    return res.status(429).json({ error: 'Admin action rate limit exceeded' });
+  }
+
+  const parsed = adminActionSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid admin action' });
+  }
+
+  const body = parsed.data;
+
+  // Verify TOTP if configured
+  if (process.env.ADMIN_TOTP_SECRET) {
+    if (!body.totpCode || !verifyBase32Totp(process.env.ADMIN_TOTP_SECRET, body.totpCode)) {
+      return res.status(401).json({ error: 'Invalid or missing TOTP 2FA code' });
+    }
+  }
+
+  const now = new Date().toISOString();
+
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin();
+    const { data: adminRow } = await sb
+      .from('users')
+      .select('password_hash')
+      .eq('id', auth.user.id)
+      .single();
+
+    if (!adminRow || !(await verifyPasswordArgon2id(body.reauthProof, adminRow.password_hash))) {
+      return res.status(401).json({ error: 'Re-authentication failed' });
+    }
+
+    let targetUsername: string | null = null;
+    const metadata: Record<string, unknown> = {};
+
+    if (body.action === 'ban_user' || body.action === 'unban_user') {
+      if (body.targetUsername === 'blaze') {
+        return res.status(400).json({ error: 'Cannot ban SUPER_ADMIN blaze' });
+      }
+      targetUsername = body.targetUsername;
+      const isBan = body.action === 'ban_user';
+      const reason = body.action === 'ban_user' ? body.reason ?? 'Policy violation' : null;
+      await sb
+        .from('users')
+        .update({ is_banned: isBan, ban_reason: reason })
+        .eq('username', targetUsername);
+
+      if (isBan) {
+        const { data: targetUser } = await sb
+          .from('users')
+          .select('id')
+          .eq('username', targetUsername)
+          .maybeSingle();
+        if (targetUser) {
+          await sb
+            .from('sessions')
+            .update({ revoked_at: now })
+            .eq('user_id', targetUser.id)
+            .is('revoked_at', null);
+        }
+      }
+      metadata.reason = reason;
+    } else if (body.action === 'force_logout') {
+      targetUsername = body.targetUsername;
+      const { data: targetUser } = await sb
+        .from('users')
+        .select('id')
+        .eq('username', targetUsername)
+        .maybeSingle();
+      if (targetUser) {
+        await sb
+          .from('sessions')
+          .update({ revoked_at: now })
+          .eq('user_id', targetUser.id)
+          .is('revoked_at', null);
+      }
+    } else if (body.action === 'ban_ip_hash') {
+      await sb.from('banned_identifiers').upsert(
+        {
+          kind: 'ip_hash',
+          value: body.ipHash,
+          reason: body.reason ?? 'Admin IP ban',
+          created_by: auth.user.id,
+        },
+        { onConflict: 'kind,value' }
+      );
+      metadata.ipHash = body.ipHash;
+    } else if (body.action === 'unban_identifier') {
+      await sb.from('banned_identifiers').delete().eq('id', body.banId);
+      metadata.banId = body.banId;
+    } else if (body.action === 'update_settings') {
+      const updates: Record<string, unknown> = { updated_by: auth.user.id, updated_at: now };
+      if (body.maintenanceMode !== undefined) updates.maintenance_mode = body.maintenanceMode;
+      if (body.registrationOpen !== undefined) updates.registration_open = body.registrationOpen;
+      if (body.broadcastBanner !== undefined) updates.broadcast_banner = body.broadcastBanner;
+      await sb.from('system_settings').update(updates).eq('id', 1);
+      if (body.broadcastBanner && body.broadcastBanner.trim()) {
+        await sb.from('bot_announcements').insert({
+          text: body.broadcastBanner.trim(),
+          created_by: auth.user.id,
+          expires_at: new Date(Date.now() + MAX_RETENTION_MS).toISOString(),
+        });
+      }
+      Object.assign(metadata, updates);
+    } else if (body.action === 'send_bot_announcement') {
+      const expiresAt = new Date(Date.now() + MAX_RETENTION_MS).toISOString();
+      await sb.from('bot_announcements').insert({
+        text: body.text,
+        created_by: auth.user.id,
+        expires_at: expiresAt,
+      });
+      await sb.from('system_settings').update({ broadcast_banner: body.text.slice(0, 280), updated_by: auth.user.id, updated_at: now }).eq('id', 1);
+      const { data: userRows } = await sb.from('users').select('id').eq('is_banned', false);
+      for (const u of userRows ?? []) {
+        void sendPrivacySafePush(u.id, {
+          type: 'message',
+          senderDisplayName: 'OutPostChat',
+          conversationId: 'outpostchat-bot',
+        });
+      }
+      metadata.textLength = body.text.length;
+    }
+
+    await sb.from('admin_audit_logs').insert({
+      admin_id: auth.user.id,
+      action: body.action,
+      target_username: targetUsername,
+      metadata,
+    });
+
+    return res.status(200).json({ ok: true });
+  }
+
+  // Sandbox
+  const db = getSandboxDb();
+  const adminRow = db.users.find((u) => u.id === auth.user.id);
+  if (!adminRow || !(await verifyPasswordArgon2id(body.reauthProof, adminRow.password_hash))) {
+    return res.status(401).json({ error: 'Re-authentication failed' });
+  }
+
+  let targetUsername: string | null = null;
+  const metadata: Record<string, unknown> = {};
+
+  if (body.action === 'ban_user' || body.action === 'unban_user') {
+    if (body.targetUsername === 'blaze') {
+      return res.status(400).json({ error: 'Cannot ban SUPER_ADMIN blaze' });
+    }
+    targetUsername = body.targetUsername;
+    const target = db.users.find((u) => u.username === targetUsername);
+    if (target) {
+      target.is_banned = body.action === 'ban_user';
+      target.ban_reason = body.action === 'ban_user' ? body.reason ?? 'Policy violation' : null;
+      if (target.is_banned) {
+        db.sessions.forEach((s) => {
+          if (s.user_id === target.id && !s.revoked_at) s.revoked_at = now;
+        });
+      }
+    }
+    metadata.reason = body.action === 'ban_user' ? body.reason ?? 'Policy violation' : null;
+  } else if (body.action === 'force_logout') {
+    targetUsername = body.targetUsername;
+    const target = db.users.find((u) => u.username === targetUsername);
+    if (target) {
+      db.sessions.forEach((s) => {
+        if (s.user_id === target.id && !s.revoked_at) s.revoked_at = now;
+      });
+    }
+  } else if (body.action === 'ban_ip_hash') {
+    if (!db.banned_identifiers.some((b) => b.kind === 'ip_hash' && b.value === body.ipHash)) {
+      db.banned_identifiers.push({
+        id: crypto.randomUUID(),
+        kind: 'ip_hash',
+        value: body.ipHash,
+        reason: body.reason ?? 'Admin IP ban',
+        created_by: auth.user.id,
+        created_at: now,
+      });
+    }
+    metadata.ipHash = body.ipHash;
+  } else if (body.action === 'unban_identifier') {
+    db.banned_identifiers = db.banned_identifiers.filter((b) => b.id !== body.banId);
+    metadata.banId = body.banId;
+  } else if (body.action === 'update_settings') {
+    if (body.maintenanceMode !== undefined) db.system_settings.maintenance_mode = body.maintenanceMode;
+    if (body.registrationOpen !== undefined) db.system_settings.registration_open = body.registrationOpen;
+    if (body.broadcastBanner !== undefined) db.system_settings.broadcast_banner = body.broadcastBanner;
+    db.system_settings.updated_by = auth.user.id;
+    db.system_settings.updated_at = now;
+    if (body.broadcastBanner && body.broadcastBanner.trim()) {
+      db.bot_announcements.push({
+        id: crypto.randomUUID(),
+        text: body.broadcastBanner.trim(),
+        created_by: auth.user.id,
+        expires_at: new Date(Date.now() + MAX_RETENTION_MS).toISOString(),
+        created_at: now,
+      });
+    }
+    Object.assign(metadata, {
+      maintenanceMode: db.system_settings.maintenance_mode,
+      registrationOpen: db.system_settings.registration_open,
+      broadcastBanner: db.system_settings.broadcast_banner,
+    });
+  } else if (body.action === 'send_bot_announcement') {
+    db.bot_announcements.push({
+      id: crypto.randomUUID(),
+      text: body.text,
+      created_by: auth.user.id,
+      expires_at: new Date(Date.now() + MAX_RETENTION_MS).toISOString(),
+      created_at: now,
+    });
+    db.system_settings.broadcast_banner = body.text.slice(0, 280);
+    db.system_settings.updated_by = auth.user.id;
+    db.system_settings.updated_at = now;
+    for (const u of db.users.filter((x) => !x.is_banned)) {
+      void sendPrivacySafePush(u.id, {
+        type: 'message',
+        senderDisplayName: 'OutPostChat',
+        conversationId: 'outpostchat-bot',
+      });
+    }
+    metadata.textLength = body.text.length;
+  }
+
+  db.admin_audit_logs.push({
+    id: crypto.randomUUID(),
+    admin_id: auth.user.id,
+    action: body.action,
+    target_username: targetUsername,
+    metadata,
+    created_at: now,
+  });
+
+  return res.status(200).json({ ok: true });
+}

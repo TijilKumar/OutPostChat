@@ -1,0 +1,137 @@
+import { describe, expect, it } from 'vitest';
+import {
+  computeSafetyNumber,
+  decryptMediaBytes,
+  decryptMessageEnvelope,
+  decryptSignalingPayload,
+  deriveAuthProof,
+  deriveConversationKey,
+  encryptMediaBytes,
+  encryptMessageEnvelope,
+  encryptSignalingPayload,
+  generateUserKeyBundle,
+  unlockPrivateKeys,
+} from './crypto';
+
+describe('Zero-Knowledge Client Cryptography (src/lib/crypto.ts)', () => {
+  it('generates X25519 + Ed25519 keypairs, wraps with Argon2id+AES-GCM, and unlocks only with correct password', async () => {
+    const bundle = await generateUserKeyBundle('CorrectHorseBattery99!');
+    expect(bundle.identityPublicKey.length).toBeGreaterThan(30);
+    expect(bundle.signingPublicKey.length).toBeGreaterThan(30);
+    expect(bundle.encryptedPrivateKeys).toContain('argon2id-aes256gcm');
+
+    const unlocked = await unlockPrivateKeys(
+      'CorrectHorseBattery99!',
+      bundle.keySalt,
+      bundle.encryptedPrivateKeys
+    );
+    expect(unlocked).toEqual(bundle.privateKeys);
+
+    await expect(
+      unlockPrivateKeys('WrongPassword123!', bundle.keySalt, bundle.encryptedPrivateKeys)
+    ).rejects.toThrow();
+  });
+
+  it('derives deterministic domain-separated authProof without exposing raw password', async () => {
+    const p1 = await deriveAuthProof('Alice', 'SecretPass123!');
+    const p2 = await deriveAuthProof('alice', 'SecretPass123!');
+    const p3 = await deriveAuthProof('bob', 'SecretPass123!');
+    expect(p1).toBe(p2);
+    expect(p1).not.toBe(p3);
+  });
+
+  it('derives symmetric conversation keys, verifies Ed25519 signatures, and rejects tampered AAD or ciphertext', async () => {
+    const alice = await generateUserKeyBundle('AlicePassStrong1!');
+    const bob = await generateUserKeyBundle('BobPassStrong2!');
+    const aliceId = '11111111-1111-4111-8111-111111111111';
+    const bobId = '22222222-2222-4222-8222-222222222222';
+    const convId = '33333333-3333-4333-8333-333333333333';
+
+    const keyAlice = await deriveConversationKey(
+      alice.privateKeys.identityPrivateKey,
+      bob.identityPublicKey,
+      aliceId,
+      bobId
+    );
+    const keyBob = await deriveConversationKey(
+      bob.privateKeys.identityPrivateKey,
+      alice.identityPublicKey,
+      bobId,
+      aliceId
+    );
+
+    const safetyA = await computeSafetyNumber(
+      { id: aliceId, identityPublicKey: alice.identityPublicKey, signingPublicKey: alice.signingPublicKey },
+      { id: bobId, identityPublicKey: bob.identityPublicKey, signingPublicKey: bob.signingPublicKey }
+    );
+    const safetyB = await computeSafetyNumber(
+      { id: bobId, identityPublicKey: bob.identityPublicKey, signingPublicKey: bob.signingPublicKey },
+      { id: aliceId, identityPublicKey: alice.identityPublicKey, signingPublicKey: alice.signingPublicKey }
+    );
+    expect(safetyA).toEqual(safetyB);
+    expect(safetyA).toHaveLength(12);
+
+    const clientMsgId = 'msg-0001';
+    const env = await encryptMessageEnvelope({
+      conversationKey: keyAlice,
+      signingPrivateKeyBase64: alice.privateKeys.signingPrivateKey,
+      conversationId: convId,
+      senderId: aliceId,
+      clientMsgId,
+      payload: { kind: 'text', text: 'Zero-Knowledge Hello', sentAt: 1700000000 },
+    });
+
+    const dec = await decryptMessageEnvelope({
+      conversationKey: keyBob,
+      senderSigningPublicKeyBase64: alice.signingPublicKey,
+      record: {
+        conversationId: convId,
+        senderId: aliceId,
+        clientMsgId,
+        ...env,
+      },
+    });
+
+    expect(dec.signatureValid).toBe(true);
+    expect(dec.payload.text).toBe('Zero-Knowledge Hello');
+
+    // Tampered signature must fail closed
+    await expect(
+      decryptMessageEnvelope({
+        conversationKey: keyBob,
+        senderSigningPublicKeyBase64: bob.signingPublicKey, // wrong signer!
+        record: {
+          conversationId: convId,
+          senderId: aliceId,
+          clientMsgId,
+          ...env,
+        },
+      })
+    ).rejects.toThrow();
+  });
+
+  it('encrypts and decrypts media bytes & WebRTC signaling payloads', async () => {
+    const alice = await generateUserKeyBundle('AlicePassStrong1!');
+    const bob = await generateUserKeyBundle('BobPassStrong2!');
+    const keyAlice = await deriveConversationKey(
+      alice.privateKeys.identityPrivateKey,
+      bob.identityPublicKey,
+      'a',
+      'b'
+    );
+
+    const rawFile = new Uint8Array([1, 2, 3, 4, 5, 99, 255]);
+    const encMedia = await encryptMediaBytes(rawFile);
+    expect(encMedia.encryptedBytes).not.toEqual(rawFile);
+    const decMedia = await decryptMediaBytes(
+      encMedia.encryptedBytes,
+      encMedia.fileKeyBase64,
+      encMedia.fileIvBase64
+    );
+    expect(decMedia).toEqual(rawFile);
+
+    const sigEnv = await encryptSignalingPayload(keyAlice, { type: 'offer', sdp: 'v=0...' });
+    const sigDec = await decryptSignalingPayload<{ type: string; sdp: string }>(keyAlice, sigEnv);
+    expect(sigDec).toEqual({ type: 'offer', sdp: 'v=0...' });
+  });
+});

@@ -1,0 +1,478 @@
+import crypto from 'node:crypto';
+import type { VercelRequest, VercelResponse } from '@vercel/node';
+import { argon2idAsync } from '@noble/hashes/argon2';
+import { ed25519, x25519 } from '@noble/curves/ed25519';
+import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from './supabase';
+
+export const SESSION_COOKIE = 'outpost_session';
+export const CSRF_COOKIE = 'outpost_csrf';
+const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
+
+const globalSecrets = globalThis as unknown as {
+  __devSessionSecret?: string;
+  __devCsrfSecret?: string;
+};
+
+function getSessionSecret(): string {
+  if (process.env.SESSION_HMAC_SECRET) return process.env.SESSION_HMAC_SECRET;
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('SESSION_HMAC_SECRET must be set in production');
+  }
+  if (!globalSecrets.__devSessionSecret) {
+    globalSecrets.__devSessionSecret = crypto.randomBytes(32).toString('hex');
+  }
+  return globalSecrets.__devSessionSecret;
+}
+
+export function sha256Hex(input: string): string {
+  return crypto.createHash('sha256').update(input).digest('hex');
+}
+
+export function hmacSha256Hex(secret: string, input: string): string {
+  return crypto.createHmac('sha256', secret).update(input).digest('hex');
+}
+
+export function getClientIp(req: VercelRequest): string {
+  const xff = req.headers['x-forwarded-for'];
+  if (typeof xff === 'string' && xff.length > 0) {
+    return xff.split(',')[0].trim();
+  }
+  if (Array.isArray(xff) && xff.length > 0) {
+    return xff[0].trim();
+  }
+  return req.socket?.remoteAddress ?? '127.0.0.1';
+}
+
+export function getClientIpHash(req: VercelRequest): string {
+  return hmacSha256Hex(getSessionSecret(), `ip:${getClientIp(req)}`);
+}
+
+export async function hashPasswordArgon2id(authProof: string): Promise<string> {
+  const salt = crypto.randomBytes(16);
+  const hash = await argon2idAsync(Buffer.from(authProof, 'utf8'), salt, {
+    m: 16384,
+    t: 3,
+    p: 1,
+    dkLen: 32,
+  });
+  return `$argon2id$v=19$m=16384,t=3,p=1$${salt.toString('base64')}$${Buffer.from(hash).toString('base64')}`;
+}
+
+export async function verifyPasswordArgon2id(
+  authProof: string,
+  encodedHash: string
+): Promise<boolean> {
+  const parts = encodedHash.split('$');
+  if (parts.length !== 6 || parts[1] !== 'argon2id') return false;
+  const paramsPart = parts[3];
+  const salt = Buffer.from(parts[4], 'base64');
+  const expected = Buffer.from(parts[5], 'base64');
+
+  const mMatch = /m=(\d+)/.exec(paramsPart);
+  const tMatch = /t=(\d+)/.exec(paramsPart);
+  const pMatch = /p=(\d+)/.exec(paramsPart);
+  const m = mMatch ? Number(mMatch[1]) : 16384;
+  const t = tMatch ? Number(tMatch[1]) : 3;
+  const p = pMatch ? Number(pMatch[1]) : 1;
+
+  const actual = Buffer.from(
+    await argon2idAsync(Buffer.from(authProof, 'utf8'), salt, {
+      m,
+      t,
+      p,
+      dkLen: expected.length,
+    })
+  );
+  if (actual.length !== expected.length) return false;
+  return crypto.timingSafeEqual(actual, expected);
+}
+
+export function createSessionTokens(): {
+  rawToken: string;
+  cookieValue: string;
+  tokenHash: string;
+  csrfToken: string;
+  expiresAtIso: string;
+} {
+  const rawToken = crypto.randomBytes(32).toString('base64url');
+  const sig = hmacSha256Hex(getSessionSecret(), rawToken);
+  const cookieValue = `${rawToken}.${sig}`;
+  const tokenHash = sha256Hex(rawToken);
+  const csrfToken = crypto.randomBytes(24).toString('base64url');
+  const expiresAtIso = new Date(Date.now() + SESSION_TTL_SECONDS * 1000).toISOString();
+  return { rawToken, cookieValue, tokenHash, csrfToken, expiresAtIso };
+}
+
+function parseSessionCookie(cookieValue: string | undefined): string | null {
+  if (!cookieValue) return null;
+  const dot = cookieValue.indexOf('.');
+  if (dot <= 0) return null;
+  const rawToken = cookieValue.slice(0, dot);
+  const sig = cookieValue.slice(dot + 1);
+  const expected = hmacSha256Hex(getSessionSecret(), rawToken);
+  const bufA = Buffer.from(sig, 'utf8');
+  const bufB = Buffer.from(expected, 'utf8');
+  if (bufA.length !== bufB.length || !crypto.timingSafeEqual(bufA, bufB)) {
+    return null;
+  }
+  return rawToken;
+}
+
+export function setAuthCookies(
+  res: VercelResponse,
+  cookieValue: string,
+  csrfToken: string
+): void {
+  const isProd = process.env.NODE_ENV === 'production' || process.env.VERCEL === '1';
+  const secureFlag = isProd ? '; Secure' : '';
+  res.setHeader('Set-Cookie', [
+    `${SESSION_COOKIE}=${encodeURIComponent(cookieValue)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${SESSION_TTL_SECONDS}${secureFlag}`,
+    `${CSRF_COOKIE}=${encodeURIComponent(csrfToken)}; Path=/; SameSite=Strict; Max-Age=${SESSION_TTL_SECONDS}${secureFlag}`,
+  ]);
+}
+
+export function clearAuthCookies(res: VercelResponse): void {
+  const isProd = process.env.NODE_ENV === 'production' || process.env.VERCEL === '1';
+  const secureFlag = isProd ? '; Secure' : '';
+  res.setHeader('Set-Cookie', [
+    `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secureFlag}`,
+    `${CSRF_COOKIE}=; Path=/; SameSite=Strict; Max-Age=0${secureFlag}`,
+  ]);
+}
+
+export function verifySameOrigin(req: VercelRequest): boolean {
+  const host = req.headers.host;
+  const origin = req.headers.origin;
+  if (origin && host) {
+    try {
+      const originUrl = new URL(origin);
+      if (originUrl.host !== host) return false;
+    } catch {
+      return false;
+    }
+  }
+  const referer = req.headers.referer;
+  if (!origin && referer && host) {
+    try {
+      const refUrl = new URL(referer);
+      if (refUrl.host !== host) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function verifyCsrfAndOrigin(req: VercelRequest): boolean {
+  const method = (req.method ?? 'GET').toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
+    return true;
+  }
+
+  if (!verifySameOrigin(req)) {
+    return false;
+  }
+
+  const cookieCsrf = req.cookies?.[CSRF_COOKIE];
+  const headerCsrf = req.headers['x-outpost-csrf'];
+  if (!cookieCsrf || typeof headerCsrf !== 'string') {
+    return false;
+  }
+  const a = Buffer.from(cookieCsrf, 'utf8');
+  const b = Buffer.from(headerCsrf, 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+// Precomputed valid-format Argon2id hash for constant-time unknown-username login defense
+export const DUMMY_ARGON2_HASH =
+  '$argon2id$v=19$m=16384,t=3,p=1$AAAAAAAAAAAAAAAAAAAAAA==$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
+
+export interface AuthenticatedContext {
+  sessionId: string;
+  user: {
+    id: string;
+    username: string;
+    displayName: string;
+    bio: string;
+    avatarUrl: string | null;
+    role: 'USER' | 'SUPER_ADMIN';
+    identityPublicKey: string;
+    signingPublicKey: string;
+    encryptedPrivateKeys: string;
+    keySalt: string;
+    isBanned: boolean;
+    storageBytesUsed: number;
+    lastSeenAt: string;
+    createdAt: string;
+  };
+}
+
+export async function authenticateRequest(
+  req: VercelRequest
+): Promise<AuthenticatedContext | null> {
+  const rawToken = parseSessionCookie(req.cookies?.[SESSION_COOKIE]);
+  if (!rawToken) return null;
+  const tokenHash = sha256Hex(rawToken);
+  const ipHash = getClientIpHash(req);
+
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin();
+    const { data: ipBan } = await sb
+      .from('banned_identifiers')
+      .select('id')
+      .eq('kind', 'ip_hash')
+      .eq('value', ipHash)
+      .maybeSingle();
+    if (ipBan) return null;
+
+    const { data: session } = await sb
+      .from('sessions')
+      .select('id, user_id, expires_at, revoked_at')
+      .eq('token_hash', tokenHash)
+      .maybeSingle();
+
+    if (!session || session.revoked_at || new Date(session.expires_at).getTime() <= Date.now()) {
+      return null;
+    }
+
+    const { data: user } = await sb
+      .from('users')
+      .select(
+        'id, username, display_name, bio, avatar_url, role, identity_public_key, signing_public_key, encrypted_private_keys, key_salt, is_banned, storage_bytes_used, last_seen_at, created_at'
+      )
+      .eq('id', session.user_id)
+      .maybeSingle();
+
+    if (!user || user.is_banned) return null;
+
+    const { data: sys } = await sb
+      .from('system_settings')
+      .select('maintenance_mode')
+      .eq('id', 1)
+      .maybeSingle();
+    if (sys?.maintenance_mode && !(user.username === 'blaze' && user.role === 'SUPER_ADMIN')) {
+      return null;
+    }
+
+    // Touch last_seen_at best-effort
+    void sb.from('users').update({ last_seen_at: new Date().toISOString() }).eq('id', user.id);
+
+    return {
+      sessionId: session.id,
+      user: {
+        id: user.id,
+        username: user.username,
+        displayName: user.display_name,
+        bio: user.bio,
+        avatarUrl: user.avatar_url,
+        role: user.role,
+        identityPublicKey: user.identity_public_key,
+        signingPublicKey: user.signing_public_key,
+        encryptedPrivateKeys: user.encrypted_private_keys,
+        keySalt: user.key_salt,
+        isBanned: user.is_banned,
+        storageBytesUsed: Number(user.storage_bytes_used ?? 0),
+        lastSeenAt: user.last_seen_at,
+        createdAt: user.created_at,
+      },
+    };
+  }
+
+  // Local Sandbox fallback
+  const db = getSandboxDb();
+  if (db.banned_identifiers.some((b) => b.kind === 'ip_hash' && b.value === ipHash)) {
+    return null;
+  }
+  const session = db.sessions.find((s) => s.token_hash === tokenHash);
+  if (!session || session.revoked_at || new Date(session.expires_at).getTime() <= Date.now()) {
+    return null;
+  }
+  const user = db.users.find((u) => u.id === session.user_id);
+  if (!user || user.is_banned) return null;
+  if (
+    db.system_settings.maintenance_mode &&
+    !(user.username === 'blaze' && user.role === 'SUPER_ADMIN')
+  ) {
+    return null;
+  }
+  user.last_seen_at = new Date().toISOString();
+
+  return {
+    sessionId: session.id,
+    user: {
+      id: user.id,
+      username: user.username,
+      displayName: user.display_name,
+      bio: user.bio,
+      avatarUrl: user.avatar_url,
+      role: user.role,
+      identityPublicKey: user.identity_public_key,
+      signingPublicKey: user.signing_public_key,
+      encryptedPrivateKeys: user.encrypted_private_keys,
+      keySalt: user.key_salt,
+      isBanned: user.is_banned,
+      storageBytesUsed: user.storage_bytes_used,
+      lastSeenAt: user.last_seen_at,
+      createdAt: user.created_at,
+    },
+  };
+}
+
+/**
+ * Hardened admin guard: strictly enforces username === 'blaze' AND role === 'SUPER_ADMIN'.
+ * Returns 404 Not Found (never 403) to hide endpoint existence from all other users.
+ */
+export async function requireBlazeAdmin(
+  req: VercelRequest,
+  res: VercelResponse
+): Promise<AuthenticatedContext | null> {
+  const auth = await authenticateRequest(req);
+  if (!auth || auth.user.username !== 'blaze' || auth.user.role !== 'SUPER_ADMIN') {
+    res.status(404).json({ error: 'Not found' });
+    return null;
+  }
+  return auth;
+}
+
+/**
+ * RFC 6238 TOTP verification for optional 2FA on sensitive `blaze` admin actions.
+ */
+export function verifyBase32Totp(secretBase32: string, code: string): boolean {
+  const cleaned = code.replace(/\s+/g, '');
+  if (!/^\d{6}$/.test(cleaned)) return false;
+
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  let bits = '';
+  for (const ch of secretBase32.toUpperCase().replace(/=+$/, '')) {
+    const val = alphabet.indexOf(ch);
+    if (val === -1) continue;
+    bits += val.toString(2).padStart(5, '0');
+  }
+  const keyBytes = new Uint8Array(Math.floor(bits.length / 8));
+  for (let i = 0; i < keyBytes.length; i++) {
+    keyBytes[i] = parseInt(bits.slice(i * 8, i * 8 + 8), 2);
+  }
+
+  const counter = Math.floor(Date.now() / 1000 / 30);
+  for (const offset of [-1, 0, 1]) {
+    const step = counter + offset;
+    const msg = Buffer.alloc(8);
+    msg.writeBigUInt64BE(BigInt(step));
+    const hmac = crypto.createHmac('sha1', keyBytes).update(msg).digest();
+    const dynOffset = hmac[hmac.length - 1] & 0x0f;
+    const bin =
+      ((hmac[dynOffset] & 0x7f) << 24) |
+      ((hmac[dynOffset + 1] & 0xff) << 16) |
+      ((hmac[dynOffset + 2] & 0xff) << 8) |
+      (hmac[dynOffset + 3] & 0xff);
+    const otp = (bin % 1_000_000).toString().padStart(6, '0');
+    if (crypto.timingSafeEqual(Buffer.from(otp), Buffer.from(cleaned))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Server-side bootstrap of `blaze` account using environment variables ONLY.
+ * Zero hardcoded passwords; if ADMIN_BOOTSTRAP_PASSWORD is unset, bootstrap is skipped.
+ */
+let blazeBootstrapped = false;
+export async function ensureBlazeSeeded(): Promise<void> {
+  if (blazeBootstrapped) {
+    if (isSupabaseConfigured()) return;
+    if (getSandboxDb().users.some((u) => u.username === 'blaze')) return;
+    blazeBootstrapped = false;
+  }
+  const adminUsername = (process.env.ADMIN_USERNAME ?? 'blaze').trim().toLowerCase();
+  const bootstrapPassword = process.env.ADMIN_BOOTSTRAP_PASSWORD;
+  if (adminUsername !== 'blaze' || !bootstrapPassword || bootstrapPassword.length < 10) {
+    return;
+  }
+
+  // Check if blaze already exists
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin();
+    const { data: existing } = await sb
+      .from('users')
+      .select('id')
+      .eq('username', 'blaze')
+      .maybeSingle();
+    if (existing) {
+      blazeBootstrapped = true;
+      return;
+    }
+  } else {
+    const db = getSandboxDb();
+    if (db.users.some((u) => u.username === 'blaze')) {
+      blazeBootstrapped = true;
+      return;
+    }
+  }
+
+  // Derive the identical client authProof + Argon2id-wrapped X25519/Ed25519 key bundle
+  const authProofBytes = crypto.pbkdf2Sync(
+    bootstrapPassword,
+    `outpostchat-auth-v1:blaze`,
+    100_000,
+    32,
+    'sha256'
+  );
+  const authProof = Buffer.from(authProofBytes).toString('base64');
+  const passwordHash = await hashPasswordArgon2id(authProof);
+
+  const idPriv = x25519.utils.randomPrivateKey();
+  const idPub = x25519.getPublicKey(idPriv);
+  const sigPriv = ed25519.utils.randomPrivateKey();
+  const sigPub = ed25519.getPublicKey(sigPriv);
+
+  const salt = crypto.randomBytes(16);
+  const iv = crypto.randomBytes(12);
+  const params = { m: 16384, t: 3, p: 1, dkLen: 32 };
+  const kek = await argon2idAsync(Buffer.from(bootstrapPassword, 'utf8'), salt, params);
+
+  const cipher = crypto.createCipheriv('aes-256-gcm', kek, iv);
+  const payload = JSON.stringify({
+    identityPrivateKey: Buffer.from(idPriv).toString('base64'),
+    signingPrivateKey: Buffer.from(sigPriv).toString('base64'),
+  });
+  const encrypted = Buffer.concat([cipher.update(payload, 'utf8'), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  const ctWithTag = Buffer.concat([encrypted, authTag]).toString('base64');
+
+  const encryptedPrivateKeys = JSON.stringify({
+    v: 1,
+    alg: 'argon2id-aes256gcm',
+    iv: iv.toString('base64'),
+    ct: ctWithTag,
+    params,
+  });
+
+  const userRow = {
+    id: crypto.randomUUID(),
+    username: 'blaze',
+    display_name: 'Blaze (Admin)',
+    bio: 'OutPostChat Operator',
+    avatar_url: null,
+    role: 'SUPER_ADMIN' as const,
+    password_hash: passwordHash,
+    identity_public_key: Buffer.from(idPub).toString('base64'),
+    signing_public_key: Buffer.from(sigPub).toString('base64'),
+    encrypted_private_keys: encryptedPrivateKeys,
+    key_salt: salt.toString('base64'),
+    is_banned: false,
+    ban_reason: null,
+    storage_bytes_used: 0,
+    last_seen_at: new Date().toISOString(),
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  };
+
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin();
+    await sb.from('users').insert(userRow);
+  } else {
+    getSandboxDb().users.push(userRow);
+  }
+  blazeBootstrapped = true;
+}

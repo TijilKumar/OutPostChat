@@ -1,0 +1,489 @@
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
+import { AuthScreen } from './components/AuthScreen';
+
+const AdminDashboard = lazy(() =>
+  import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
+);
+import { ChatPane } from './components/ChatPane';
+import { PrivacySettingsModal, ProfileModal } from './components/Modals';
+import { PrivacyOverlay } from './components/PrivacyOverlay';
+import { Sidebar } from './components/Sidebar';
+import { VoiceCallModal } from './components/VoiceCallModal';
+import { useRealtimeAndCalls } from './hooks/useRealtimeAndCalls';
+import {
+  showPrivacySafeNotification,
+  useScreenPrivacy,
+} from './hooks/useScreenPrivacy';
+import { apiFetch } from './lib/api';
+import { decryptMessageEnvelope } from './lib/crypto';
+import { registerServiceWorkerAndPush } from './lib/pushClient';
+import { isRealtimeConfigured } from './lib/supabaseClient';
+import { useAppStore } from './store/useAppStore';
+import type {
+  AuthSessionUser,
+  ChatMessage,
+  ConversationSummary,
+  EncryptedMessageRecord,
+  SystemBannerState,
+} from './types';
+
+export function App() {
+  const user = useAppStore((s) => s.user);
+  const privateKeys = useAppStore((s) => s.privateKeys);
+  const authChecked = useAppStore((s) => s.authChecked);
+  const conversations = useAppStore((s) => s.conversations);
+  const activeConversationId = useAppStore((s) => s.activeConversationId);
+  const activeView = useAppStore((s) => s.activeView);
+  const theme = useAppStore((s) => s.theme);
+  const systemState = useAppStore((s) => s.systemState);
+
+  const setAuthUser = useAppStore((s) => s.setAuthUser);
+  const setAuthChecked = useAppStore((s) => s.setAuthChecked);
+  const setConversations = useAppStore((s) => s.setConversations);
+  const setActiveConversationId = useAppStore((s) => s.setActiveConversationId);
+  const setMessages = useAppStore((s) => s.setMessages);
+  const setActiveView = useAppStore((s) => s.setActiveView);
+  const setSystemState = useAppStore((s) => s.setSystemState);
+  const updatePrivacy = useAppStore((s) => s.updatePrivacy);
+  const seenNotifiedMsgIdsRef = useRef<Set<string>>(new Set());
+
+  // Sync Service Worker + Web Push subscription when permission is already granted
+  useEffect(() => {
+    if (!user || !privateKeys) return;
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      updatePrivacy({ notificationsEnabled: true });
+      void registerServiceWorkerAndPush(false);
+    }
+  }, [user, privateKeys, updatePrivacy]);
+
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [privacyOpen, setPrivacyOpen] = useState(false);
+  const [sidebarWidth, setSidebarWidth] = useState(340);
+  const [isMobileChatOpen, setIsMobileChatOpen] = useState(false);
+  const resizingRef = useRef(false);
+
+  useScreenPrivacy();
+  const {
+    broadcastToConv,
+    ensureConversationKey,
+    startVoiceCall,
+    addPeerToCall,
+    acceptIncomingCall,
+    endOrDeclineCall,
+    toggleMute,
+    toggleSpeaker,
+    retryAudioPlayback,
+    audioBlocked,
+    micLevel,
+    remoteLevel,
+    activeCall,
+  } = useRealtimeAndCalls();
+
+  // Sync theme class on mount
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+  }, [theme]);
+
+  // Handle /admin URL route check (404 for non-blaze)
+  useEffect(() => {
+    const checkRoute = () => {
+      if (window.location.pathname === '/admin') {
+        if (user?.username === 'blaze' && user?.role === 'SUPER_ADMIN') {
+          setActiveView('admin');
+        }
+      }
+    };
+    checkRoute();
+    window.addEventListener('popstate', checkRoute);
+    return () => window.removeEventListener('popstate', checkRoute);
+  }, [user, setActiveView]);
+
+  // Bootstrap system status & existing HttpOnly session
+  useEffect(() => {
+    let active = true;
+    const init = async () => {
+      try {
+        const sys = await apiFetch<SystemBannerState>('/api/system/status');
+        if (active) setSystemState(sys);
+      } catch {
+        // Ignore
+      }
+      try {
+        const me = await apiFetch<{ user: AuthSessionUser }>('/api/auth/me');
+        if (active) setAuthUser(me.user);
+      } catch {
+        if (active) setAuthUser(null, null);
+      } finally {
+        if (active) setAuthChecked(true);
+      }
+    };
+    void init();
+    return () => {
+      active = false;
+    };
+  }, [setAuthUser, setAuthChecked, setSystemState]);
+
+  const decryptRecordsForConv = useCallback(
+    async (conv: ConversationSummary, records: EncryptedMessageRecord[]): Promise<ChatMessage[]> => {
+      if (!user || !privateKeys) return records;
+      const convKey = await ensureConversationKey(conv.id, conv.peer);
+      if (!convKey) return records;
+
+      return Promise.all(
+        records.map(async (r) => {
+          const senderPub =
+            r.senderId === user.id ? user.signingPublicKey : conv.peer.signingPublicKey;
+          try {
+            const dec = await decryptMessageEnvelope({
+              conversationKey: convKey,
+              senderSigningPublicKeyBase64: senderPub,
+              record: r,
+            });
+            return { ...r, decrypted: dec.payload, signatureValid: dec.signatureValid };
+          } catch {
+            return {
+              ...r,
+              signatureValid: false,
+              decryptionError: 'Unable to verify signature or decrypt ciphertext',
+            };
+          }
+        })
+      );
+    },
+    [user, privateKeys, ensureConversationKey]
+  );
+
+  // Load conversations + Official OutPostChat Bot announcements once keys are unlocked
+  const seenBotAnnouncementIdsRef = useRef<Set<string>>(new Set());
+  const refreshConversations = useCallback(async () => {
+    if (!user || !privateKeys) return;
+    try {
+      const [convRes, botRes] = await Promise.all([
+        apiFetch<{ conversations: ConversationSummary[] }>('/api/conversations'),
+        apiFetch<{
+          announcements: Array<{
+            id: string;
+            text: string;
+            createdAt: string;
+            isSystemDefault?: boolean;
+          }>;
+        }>('/api/bot/announcements').catch(() => ({ announcements: [] })),
+      ]);
+
+      const hydrated = await Promise.all(
+        convRes.conversations.map(async (c) => {
+          if (!c.lastMessage) return c;
+          const [decLast] = await decryptRecordsForConv(c, [c.lastMessage]);
+          if (
+            decLast.senderId !== user.id &&
+            decLast.status !== 'read' &&
+            !seenNotifiedMsgIdsRef.current.has(decLast.id)
+          ) {
+            seenNotifiedMsgIdsRef.current.add(decLast.id);
+            if (useAppStore.getState().privacy.notificationsEnabled) {
+              showPrivacySafeNotification(c.peer.displayName);
+            }
+          }
+          return { ...c, lastMessage: decLast };
+        })
+      );
+
+      // Build Official OutPostChat Bot conversation with /logo.png PFP
+      const botMsgs: ChatMessage[] = botRes.announcements.map((a) => ({
+        id: a.id,
+        conversationId: 'outpostchat-bot',
+        senderId: 'outpostchat-bot',
+        clientMsgId: a.id,
+        ciphertext: '',
+        iv: '',
+        aad: '',
+        signature: '',
+        isEdited: false,
+        status: 'read',
+        reactions: {},
+        createdAt: a.createdAt,
+        signatureValid: true,
+        decrypted: {
+          kind: 'text',
+          text: a.text,
+          sentAt: new Date(a.createdAt).getTime(),
+        },
+      }));
+
+      setMessages('outpostchat-bot', botMsgs);
+
+      let botUnread = 0;
+      const isBotOpen = useAppStore.getState().activeConversationId === 'outpostchat-bot';
+      for (const a of botRes.announcements) {
+        if (!a.isSystemDefault && !seenBotAnnouncementIdsRef.current.has(a.id)) {
+          if (!isBotOpen) botUnread += 1;
+          if (
+            seenBotAnnouncementIdsRef.current.size > 0 &&
+            useAppStore.getState().privacy.notificationsEnabled
+          ) {
+            showPrivacySafeNotification('OutPostChat');
+          }
+          seenBotAnnouncementIdsRef.current.add(a.id);
+        } else if (a.isSystemDefault) {
+          seenBotAnnouncementIdsRef.current.add(a.id);
+        }
+      }
+
+      const lastBotMsg = botMsgs[botMsgs.length - 1] ?? null;
+      const botConv: ConversationSummary = {
+        id: 'outpostchat-bot',
+        isBot: true,
+        isPinned: true,
+        disappearingSeconds: 0,
+        lastMessageAt: lastBotMsg?.createdAt ?? new Date().toISOString(),
+        lastMessage: lastBotMsg,
+        unreadCount: isBotOpen ? 0 : botUnread,
+        peer: {
+          id: 'outpostchat-bot',
+          username: 'outpostchat',
+          displayName: 'OutPostChat',
+          bio: 'Official OutPostChat Announcements & Security Alerts',
+          avatarUrl: '/logo.png',
+          identityPublicKey: '',
+          signingPublicKey: '',
+          isVerifiedBot: true,
+          lastSeenAt: new Date().toISOString(),
+        },
+      };
+
+      setConversations([botConv, ...hydrated]);
+    } catch {
+      // Ignore transient errors
+    }
+  }, [user, privateKeys, decryptRecordsForConv, setConversations, setMessages]);
+
+  useEffect(() => {
+    void refreshConversations();
+  }, [refreshConversations]);
+
+  // Load messages for selected conversation
+  const loadMessagesForConversation = useCallback(
+    async (conv: ConversationSummary) => {
+      if (!user || !privateKeys || conv.isBot) return;
+      try {
+        const res = await apiFetch<{ messages: EncryptedMessageRecord[] }>(
+          `/api/messages?conversationId=${encodeURIComponent(conv.id)}`
+        );
+        const decrypted = await decryptRecordsForConv(conv, res.messages);
+        setMessages(conv.id, decrypted);
+      } catch {
+        // Ignore
+      }
+    },
+    [user, privateKeys, decryptRecordsForConv, setMessages]
+  );
+
+  const activeConversation = conversations.find((c) => c.id === activeConversationId) ?? null;
+
+  useEffect(() => {
+    if (activeConversation) {
+      void loadMessagesForConversation(activeConversation);
+    }
+  }, [activeConversation?.id, loadMessagesForConversation]);
+
+  // Light fallback sync when Supabase Realtime isn't configured (e.g. local sandbox preview)
+  useEffect(() => {
+    if (!user || !privateKeys || isRealtimeConfigured()) return;
+    const id = window.setInterval(() => {
+      void refreshConversations();
+      if (activeConversation) {
+        void loadMessagesForConversation(activeConversation);
+      }
+    }, 2000);
+    return () => window.clearInterval(id);
+  }, [user, privateKeys, activeConversation, refreshConversations, loadMessagesForConversation]);
+
+  // Desktop sidebar resize handler
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      if (!resizingRef.current) return;
+      setSidebarWidth(Math.min(440, Math.max(270, e.clientX)));
+    };
+    const onUp = () => {
+      resizingRef.current = false;
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, []);
+
+  if (!authChecked) {
+    return (
+      <div className="h-screen w-full flex flex-col items-center justify-center bg-[var(--tg-bg)]">
+        <img src="/logo.png" alt="OutPostChat" className="w-16 h-16 rounded-2xl animate-pulse mb-3" />
+        <div className="text-xs text-[var(--tg-muted)]">Initializing Zero-Knowledge Vault...</div>
+      </div>
+    );
+  }
+
+  // Strictly return 404 on /admin for non-blaze users
+  if (
+    window.location.pathname === '/admin' &&
+    (!user || user.username !== 'blaze' || user.role !== 'SUPER_ADMIN')
+  ) {
+    return (
+      <div className="h-screen w-full flex flex-col items-center justify-center bg-[var(--tg-bg)] text-center p-6">
+        <h1 className="text-5xl font-bold mb-2">404</h1>
+        <p className="text-sm text-[var(--tg-muted)] mb-5">The requested resource was not found.</p>
+        <button
+          type="button"
+          onClick={() => {
+            window.history.replaceState({}, '', '/');
+            window.location.reload();
+          }}
+          className="px-4 py-2 rounded-xl bg-[var(--tg-accent)] text-white text-xs font-semibold cursor-pointer"
+        >
+          Go to OutPostChat
+        </button>
+      </div>
+    );
+  }
+
+  if (!user || !privateKeys) {
+    return (
+      <>
+        <PrivacyOverlay />
+        <AuthScreen />
+      </>
+    );
+  }
+
+  if (activeView === 'admin' && user.username === 'blaze' && user.role === 'SUPER_ADMIN') {
+    return (
+      <>
+        <PrivacyOverlay />
+        <Suspense
+          fallback={
+            <div className="h-screen w-full flex items-center justify-center bg-[var(--tg-bg)] text-xs text-[var(--tg-muted)]">
+              Loading Command Center...
+            </div>
+          }
+        >
+          <AdminDashboard
+            onExit={() => {
+              setActiveView('chat');
+              window.history.pushState({}, '', '/');
+            }}
+          />
+        </Suspense>
+      </>
+    );
+  }
+
+  const handleSelectConversation = (convId: string) => {
+    setActiveConversationId(convId);
+    setIsMobileChatOpen(true);
+  };
+
+  return (
+    <div className="fixed inset-0 h-[100dvh] w-full flex flex-col bg-[var(--tg-bg)] overflow-hidden">
+      <PrivacyOverlay />
+
+      {systemState.broadcastBanner && (
+        <div className="px-4 py-1.5 bg-[var(--tg-accent)] text-white text-xs font-medium text-center shrink-0">
+          {systemState.broadcastBanner}
+        </div>
+      )}
+
+      {/* Desktop Resizable Two-Pane Layout */}
+      <div className="hidden md:flex flex-1 min-h-0 w-full">
+        <div style={{ width: sidebarWidth }} className="shrink-0 h-full">
+          <Sidebar
+            onOpenProfile={() => setProfileOpen(true)}
+            onOpenPrivacy={() => setPrivacyOpen(true)}
+            onSelectConversation={handleSelectConversation}
+            onStartDirectCall={startVoiceCall}
+          />
+        </div>
+
+        {/* Drag Resize Handle */}
+        <div
+          onMouseDown={() => {
+            resizingRef.current = true;
+          }}
+          className="w-1 cursor-col-resize hover:bg-[var(--tg-accent)]/60 transition-colors shrink-0"
+          title="Drag to resize sidebar"
+        />
+
+        <main className="flex-1 min-w-0 h-full">
+          <ChatPane
+            conversation={activeConversation}
+            onBackMobile={() => setIsMobileChatOpen(false)}
+            onStartCall={startVoiceCall}
+            onOpenOwnProfile={() => setProfileOpen(true)}
+            broadcastToConv={broadcastToConv as never}
+            ensureConversationKey={ensureConversationKey}
+          />
+        </main>
+      </div>
+
+      {/* Mobile Single-Pane Slide Layout (60fps GPU parallax like Telegram Mobile) */}
+      <div className="md:hidden relative flex-1 min-h-0 w-full overflow-hidden">
+        <motion.div
+          animate={{
+            x: isMobileChatOpen && activeConversation ? '-22%' : '0%',
+            opacity: isMobileChatOpen && activeConversation ? 0.65 : 1,
+          }}
+          transition={{ type: 'tween', duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+          className="absolute inset-0 w-full h-full flex flex-col overflow-hidden will-change-transform"
+        >
+          <Sidebar
+            onOpenProfile={() => setProfileOpen(true)}
+            onOpenPrivacy={() => setPrivacyOpen(true)}
+            onSelectConversation={handleSelectConversation}
+            onStartDirectCall={startVoiceCall}
+          />
+        </motion.div>
+
+        <AnimatePresence initial={false}>
+          {isMobileChatOpen && activeConversation && (
+            <motion.div
+              key="mobile-chat"
+              initial={{ x: '100%' }}
+              animate={{ x: 0 }}
+              exit={{ x: '100%' }}
+              transition={{ type: 'tween', duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
+              className="absolute inset-0 w-full h-full flex flex-col overflow-hidden bg-[var(--tg-bg)] shadow-[-12px_0_32px_rgba(0,0,0,0.45)] will-change-transform"
+            >
+              <ChatPane
+                conversation={activeConversation}
+                onBackMobile={() => setIsMobileChatOpen(false)}
+                onStartCall={startVoiceCall}
+                onOpenOwnProfile={() => setProfileOpen(true)}
+                broadcastToConv={broadcastToConv as never}
+                ensureConversationKey={ensureConversationKey}
+              />
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+
+      {/* Modals & Encrypted Voice Call UI */}
+      {profileOpen && <ProfileModal onClose={() => setProfileOpen(false)} />}
+      {privacyOpen && <PrivacySettingsModal onClose={() => setPrivacyOpen(false)} />}
+      <VoiceCallModal
+        call={activeCall}
+        audioBlocked={audioBlocked}
+        micLevel={micLevel}
+        remoteLevel={remoteLevel}
+        onRetryAudio={retryAudioPlayback}
+        onAccept={acceptIncomingCall}
+        onEndOrDecline={endOrDeclineCall}
+        onToggleMute={toggleMute}
+        onToggleSpeaker={toggleSpeaker}
+        onAddPeer={addPeerToCall}
+      />
+    </div>
+  );
+}
+
+export default App;

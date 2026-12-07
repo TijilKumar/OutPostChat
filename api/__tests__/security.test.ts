@@ -1,0 +1,653 @@
+import type { VercelRequest, VercelResponse } from '@vercel/node';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { hashPasswordArgon2id, verifyPasswordArgon2id } from '../_lib/security';
+import { MAX_RETENTION_MS, purgeExpiredData } from '../_lib/retention';
+import { getSandboxDb } from '../_lib/supabase';
+import adminTelemetryHandler from '../admin/telemetry';
+import adminActionHandler from '../admin/action';
+import botAnnouncementsHandler from '../bot/announcements';
+import signupHandler from '../auth/signup';
+import loginHandler from '../auth/login';
+import conversationsHandler from '../conversations/index';
+import callSignalHandler from '../calls/signal';
+import messagesHandler from '../messages/index';
+import messageByIdHandler from '../messages/[id]';
+import profileUpdateHandler from '../profile/update';
+import pushSubscribeHandler from '../push/subscribe';
+import pushVapidHandler from '../push/vapid-key';
+import tenorAssetHandler from '../media/tenor-asset';
+import tenorSearchHandler from '../media/tenor';
+
+function createMockReqRes(opts: {
+  method: string;
+  body?: unknown;
+  query?: Record<string, string>;
+  cookies?: Record<string, string>;
+  headers?: Record<string, string>;
+}) {
+  let statusCode = 200;
+  let jsonBody: unknown = null;
+  const outHeaders: Record<string, string | string[]> = {};
+
+  const req = {
+    method: opts.method,
+    body: opts.body,
+    query: opts.query ?? {},
+    cookies: opts.cookies ?? {},
+    headers: {
+      host: 'localhost:5173',
+      origin: 'http://localhost:5173',
+      ...opts.headers,
+    },
+    socket: { remoteAddress: '127.0.0.1' },
+  } as unknown as VercelRequest;
+
+  const res = {
+    setHeader(k: string, v: string | string[]) {
+      outHeaders[k.toLowerCase()] = v;
+      return res;
+    },
+    status(code: number) {
+      statusCode = code;
+      return res;
+    },
+    json(data: unknown) {
+      jsonBody = data;
+      return res;
+    },
+    send(data: unknown) {
+      jsonBody = data;
+      return res;
+    },
+  } as unknown as VercelResponse;
+
+  return {
+    req,
+    res,
+    getResult: () => ({ statusCode, jsonBody, outHeaders }),
+  };
+}
+
+function extractCookies(headers: Record<string, string | string[]>): Record<string, string> {
+  const setCookie = headers['set-cookie'];
+  const list = Array.isArray(setCookie) ? setCookie : setCookie ? [setCookie] : [];
+  const cookies: Record<string, string> = {};
+  for (const item of list) {
+    const pair = item.split(';')[0];
+    const eq = pair.indexOf('=');
+    if (eq > 0) {
+      cookies[pair.slice(0, eq).trim()] = decodeURIComponent(pair.slice(eq + 1).trim());
+    }
+  }
+  return cookies;
+}
+
+describe('API Hardening, Zero-IDOR, Immutable Username & Blaze 404 Guard', () => {
+  beforeEach(() => {
+    const db = getSandboxDb();
+    db.users = [];
+    db.sessions = [];
+    db.conversations = [];
+    db.messages = [];
+    db.banned_identifiers = [];
+    db.admin_audit_logs = [];
+    process.env.ADMIN_BOOTSTRAP_PASSWORD = 'BlazeSuperStrongPassword99!';
+  });
+
+  it('hashes and verifies authProofs using Argon2id', async () => {
+    const hash = await hashPasswordArgon2id('proof-12345678901234567890123456789012');
+    expect(hash.startsWith('$argon2id$')).toBe(true);
+    expect(await verifyPasswordArgon2id('proof-12345678901234567890123456789012', hash)).toBe(true);
+    expect(await verifyPasswordArgon2id('wrong-12345678901234567890123456789012', hash)).toBe(false);
+  });
+
+  it('blocks signup as reserved username `blaze`, enforces immutable username, and returns 404 on /api/admin/* for non-blaze', async () => {
+    // Attempt signup as blaze -> 403
+    const blazeAttempt = createMockReqRes({
+      method: 'POST',
+      body: {
+        username: 'blaze',
+        displayName: 'Imposter',
+        authProof: 'a'.repeat(44),
+        identityPublicKey: 'b'.repeat(44),
+        signingPublicKey: 'c'.repeat(44),
+        encryptedPrivateKeys: '{"v":1,"alg":"argon2id-aes256gcm"}',
+        keySalt: 'd'.repeat(24),
+      },
+    });
+    await signupHandler(blazeAttempt.req, blazeAttempt.res);
+    expect(blazeAttempt.getResult().statusCode).toBe(403);
+
+    // Signup alice
+    const aliceSignup = createMockReqRes({
+      method: 'POST',
+      body: {
+        username: 'alice_01',
+        displayName: 'Alice',
+        authProof: 'a'.repeat(44),
+        identityPublicKey: 'b'.repeat(44),
+        signingPublicKey: 'c'.repeat(44),
+        encryptedPrivateKeys: '{"v":1,"alg":"argon2id-aes256gcm"}',
+        keySalt: 'd'.repeat(24),
+      },
+    });
+    await signupHandler(aliceSignup.req, aliceSignup.res);
+    expect(aliceSignup.getResult().statusCode).toBe(201);
+    const aliceCookies = extractCookies(aliceSignup.getResult().outHeaders);
+
+    // Alice tries to change username or elevate role -> 400 strict Zod rejection
+    const hijackAttempt = createMockReqRes({
+      method: 'PATCH',
+      cookies: aliceCookies,
+      headers: { 'x-outpost-csrf': aliceCookies.outpost_csrf },
+      body: { username: 'new_name', role: 'SUPER_ADMIN' },
+    });
+    await profileUpdateHandler(hijackAttempt.req, hijackAttempt.res);
+    expect(hijackAttempt.getResult().statusCode).toBe(400);
+
+    // Alice tries to hit /api/admin/telemetry -> strictly 404 Not Found!
+    const adminAttempt = createMockReqRes({
+      method: 'GET',
+      cookies: aliceCookies,
+    });
+    await adminTelemetryHandler(adminAttempt.req, adminAttempt.res);
+    expect(adminAttempt.getResult().statusCode).toBe(404);
+  });
+
+  it('prevents IDOR across conversations and allows seeded `blaze` access to admin telemetry', async () => {
+    // Signup alice, bob, charlie
+    const mkUser = async (username: string) => {
+      const r = createMockReqRes({
+        method: 'POST',
+        body: {
+          username,
+          displayName: username,
+          authProof: 'a'.repeat(44),
+          identityPublicKey: 'b'.repeat(44),
+          signingPublicKey: 'c'.repeat(44),
+          encryptedPrivateKeys: '{"v":1,"alg":"argon2id-aes256gcm"}',
+          keySalt: 'd'.repeat(24),
+        },
+      });
+      await signupHandler(r.req, r.res);
+      return {
+        cookies: extractCookies(r.getResult().outHeaders),
+        userId: (r.getResult().jsonBody as { user: { id: string } }).user.id,
+      };
+    };
+
+    const alice = await mkUser('alice_op');
+    await mkUser('bob_op');
+    const charlie = await mkUser('charlie_op');
+
+    // Alice creates conversation with Bob
+    const convReq = createMockReqRes({
+      method: 'POST',
+      cookies: alice.cookies,
+      headers: { 'x-outpost-csrf': alice.cookies.outpost_csrf },
+      body: { peerUsername: 'bob_op' },
+    });
+    await conversationsHandler(convReq.req, convReq.res);
+    expect(convReq.getResult().statusCode).toBe(200);
+    const convId = (convReq.getResult().jsonBody as { conversation: { id: string } }).conversation.id;
+
+    // Charlie attempts IDOR read on Alice<->Bob conversation -> 404
+    const idorRead = createMockReqRes({
+      method: 'GET',
+      cookies: charlie.cookies,
+      query: { conversationId: convId },
+    });
+    await messagesHandler(idorRead.req, idorRead.res);
+    expect(idorRead.getResult().statusCode).toBe(404);
+
+    // Seeded `blaze` logs in with bootstrap password -> 200 on admin telemetry
+    const crypto = await import('node:crypto');
+    const blazeProof = Buffer.from(
+      crypto.pbkdf2Sync(
+        'BlazeSuperStrongPassword99!',
+        'outpostchat-auth-v1:blaze',
+        100_000,
+        32,
+        'sha256'
+      )
+    ).toString('base64');
+
+    const blazeLogin = createMockReqRes({
+      method: 'POST',
+      body: { username: 'blaze', authProof: blazeProof },
+    });
+    await loginHandler(blazeLogin.req, blazeLogin.res);
+    expect(blazeLogin.getResult().statusCode).toBe(200);
+    const blazeCookies = extractCookies(blazeLogin.getResult().outHeaders);
+
+    const adminGet = createMockReqRes({
+      method: 'GET',
+      cookies: blazeCookies,
+    });
+    await adminTelemetryHandler(adminGet.req, adminGet.res);
+    expect(adminGet.getResult().statusCode).toBe(200);
+  });
+
+  it('blocks XSS/tracking avatar URLs, cross-origin login, CSRF bypass, reaction injection, and cross-user media path sabotage', async () => {
+    // 1. Cross-origin login rejected
+    const crossOriginLogin = createMockReqRes({
+      method: 'POST',
+      headers: { origin: 'https://evil.attacker.test', host: 'localhost:5173' },
+      body: { username: 'alice_sec', authProof: 'a'.repeat(44) },
+    });
+    await loginHandler(crossOriginLogin.req, crossOriginLogin.res);
+    expect(crossOriginLogin.getResult().statusCode).toBe(403);
+
+    // Register Alice & Bob
+    const mkUser = async (username: string) => {
+      const r = createMockReqRes({
+        method: 'POST',
+        body: {
+          username,
+          displayName: username,
+          authProof: 'a'.repeat(44),
+          identityPublicKey: 'b'.repeat(44),
+          signingPublicKey: 'c'.repeat(44),
+          encryptedPrivateKeys: '{"v":1,"alg":"argon2id-aes256gcm"}',
+          keySalt: 'd'.repeat(24),
+        },
+      });
+      await signupHandler(r.req, r.res);
+      return {
+        cookies: extractCookies(r.getResult().outHeaders),
+        userId: (r.getResult().jsonBody as { user: { id: string } }).user.id,
+      };
+    };
+
+    const alice = await mkUser('alice_sec');
+    const bob = await mkUser('bob_sec');
+
+    // 2. Reject external https:// tracking URL or SVG avatar
+    const trackingAvatar = createMockReqRes({
+      method: 'PATCH',
+      cookies: alice.cookies,
+      headers: { 'x-outpost-csrf': alice.cookies.outpost_csrf },
+      body: { avatarUrl: 'https://evil.tracker.example/beacon.png' },
+    });
+    await profileUpdateHandler(trackingAvatar.req, trackingAvatar.res);
+    expect(trackingAvatar.getResult().statusCode).toBe(400);
+
+    const svgAvatar = createMockReqRes({
+      method: 'PATCH',
+      cookies: alice.cookies,
+      headers: { 'x-outpost-csrf': alice.cookies.outpost_csrf },
+      body: { avatarUrl: 'data:image/svg+xml;base64,PHN2Zz4=' },
+    });
+    await profileUpdateHandler(svgAvatar.req, svgAvatar.res);
+    expect(svgAvatar.getResult().statusCode).toBe(400);
+
+    // 3. Missing CSRF header rejected
+    const noCsrf = createMockReqRes({
+      method: 'POST',
+      cookies: alice.cookies,
+      body: { peerUsername: 'bob_sec' },
+    });
+    await conversationsHandler(noCsrf.req, noCsrf.res);
+    expect(noCsrf.getResult().statusCode).toBe(403);
+
+    // Create valid conversation
+    const convReq = createMockReqRes({
+      method: 'POST',
+      cookies: alice.cookies,
+      headers: { 'x-outpost-csrf': alice.cookies.outpost_csrf },
+      body: { peerUsername: 'bob_sec' },
+    });
+    await conversationsHandler(convReq.req, convReq.res);
+    const convId = (convReq.getResult().jsonBody as { conversation: { id: string } }).conversation.id;
+
+    // 4. Bob tries to attach a mediaStoragePath scoped to Alice's userId -> 403
+    const aliceBlobPath = `${convId}/${alice.userId}/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.enc`;
+    const sabotageMsg = createMockReqRes({
+      method: 'POST',
+      cookies: bob.cookies,
+      headers: { 'x-outpost-csrf': bob.cookies.outpost_csrf },
+      body: {
+        conversationId: convId,
+        clientMsgId: 'msg-sabotage-1',
+        ciphertext: 'cipher1234',
+        iv: 'iv12345678901234',
+        aad: `${convId}:${bob.userId}:msg-sabotage-1`,
+        signature: 's'.repeat(64),
+        mediaStoragePath: aliceBlobPath,
+        mediaSizeBytes: 100,
+      },
+    });
+    await messagesHandler(sabotageMsg.req, sabotageMsg.res);
+    expect(sabotageMsg.getResult().statusCode).toBe(403);
+
+    // 5. Alice sends valid message, Bob tries XSS reaction & unauthorized Delete for Everyone
+    const aliceMsg = createMockReqRes({
+      method: 'POST',
+      cookies: alice.cookies,
+      headers: { 'x-outpost-csrf': alice.cookies.outpost_csrf },
+      body: {
+        conversationId: convId,
+        clientMsgId: 'msg-valid-001',
+        ciphertext: 'cipher1234',
+        iv: 'iv12345678901234',
+        aad: `${convId}:${alice.userId}:msg-valid-001`,
+        signature: 's'.repeat(64),
+      },
+    });
+    await messagesHandler(aliceMsg.req, aliceMsg.res);
+    expect(aliceMsg.getResult().statusCode).toBe(201);
+    const msgId = (aliceMsg.getResult().jsonBody as { message: { id: string } }).message.id;
+
+    const badReact = createMockReqRes({
+      method: 'PATCH',
+      cookies: bob.cookies,
+      headers: { 'x-outpost-csrf': bob.cookies.outpost_csrf },
+      query: { id: msgId },
+      body: { action: 'react', emoji: '<script>alert(1)</script>' },
+    });
+    await messageByIdHandler(badReact.req, badReact.res);
+    expect(badReact.getResult().statusCode).toBe(400);
+
+    const bobDeleteEveryone = createMockReqRes({
+      method: 'DELETE',
+      cookies: bob.cookies,
+      headers: { 'x-outpost-csrf': bob.cookies.outpost_csrf },
+      query: { id: msgId, mode: 'everyone' },
+    });
+    await messageByIdHandler(bobDeleteEveryone.req, bobDeleteEveryone.res);
+    expect(bobDeleteEveryone.getResult().statusCode).toBe(403);
+
+    // 6. Call signaling relay delivers Alice -> Bob and blocks outsiders (IDOR)
+    const charlie = await mkUser('charlie_sig');
+    const outsiderSignal = createMockReqRes({
+      method: 'POST',
+      cookies: charlie.cookies,
+      headers: { 'x-outpost-csrf': charlie.cookies.outpost_csrf },
+      body: {
+        targetUserId: bob.userId,
+        conversationId: convId,
+        signal: { type: 'call:invite', callId: 'c1', conversationId: convId },
+      },
+    });
+    await callSignalHandler(outsiderSignal.req, outsiderSignal.res);
+    expect(outsiderSignal.getResult().statusCode).toBe(404);
+
+    const aliceSignal = createMockReqRes({
+      method: 'POST',
+      cookies: alice.cookies,
+      headers: { 'x-outpost-csrf': alice.cookies.outpost_csrf },
+      body: {
+        targetUserId: bob.userId,
+        conversationId: convId,
+        signal: { type: 'call:invite', callId: 'c1', conversationId: convId },
+      },
+    });
+    await callSignalHandler(aliceSignal.req, aliceSignal.res);
+    expect(aliceSignal.getResult().statusCode).toBe(200);
+
+    const bobPoll = createMockReqRes({
+      method: 'GET',
+      cookies: bob.cookies,
+    });
+    await callSignalHandler(bobPoll.req, bobPoll.res);
+    expect(bobPoll.getResult().statusCode).toBe(200);
+    expect((bobPoll.getResult().jsonBody as { signals: Array<{ callId: string }> }).signals).toHaveLength(1);
+  });
+
+  it('automatically purges messages, encrypted media blobs, and stale chats older than 36 hours', async () => {
+    const db = getSandboxDb();
+    const oldTs = new Date(Date.now() - MAX_RETENTION_MS - 60_000).toISOString();
+    const freshTs = new Date().toISOString();
+    const convOldId = '11111111-1111-4111-8111-111111111111';
+    const convFreshId = '22222222-2222-4222-8222-222222222222';
+    const blobPath = `${convOldId}/u1/blob.enc`;
+
+    db.blobs.set(blobPath, new Uint8Array([1, 2, 3]));
+    db.conversations.push(
+      {
+        id: convOldId,
+        participant_a: 'u1',
+        participant_b: 'u2',
+        disappearing_seconds: 0,
+        last_message_at: oldTs,
+        created_at: oldTs,
+      },
+      {
+        id: convFreshId,
+        participant_a: 'u1',
+        participant_b: 'u3',
+        disappearing_seconds: 0,
+        last_message_at: freshTs,
+        created_at: freshTs,
+      }
+    );
+    db.messages.push(
+      {
+        id: 'm-old',
+        conversation_id: convOldId,
+        sender_id: 'u1',
+        client_msg_id: 'c-old',
+        ciphertext: 'ct',
+        iv: 'iv',
+        aad: 'aad',
+        signature: 'sig',
+        media_storage_path: blobPath,
+        media_size_bytes: 3,
+        is_edited: false,
+        edited_at: null,
+        status: 'sent',
+        reactions: {},
+        deleted_for_users: [],
+        expires_at: oldTs,
+        created_at: oldTs,
+      },
+      {
+        id: 'm-fresh',
+        conversation_id: convFreshId,
+        sender_id: 'u1',
+        client_msg_id: 'c-fresh',
+        ciphertext: 'ct',
+        iv: 'iv',
+        aad: 'aad',
+        signature: 'sig',
+        media_storage_path: null,
+        media_size_bytes: 0,
+        is_edited: false,
+        edited_at: null,
+        status: 'sent',
+        reactions: {},
+        deleted_for_users: [],
+        expires_at: new Date(Date.now() + MAX_RETENTION_MS).toISOString(),
+        created_at: freshTs,
+      }
+    );
+
+    const res = await purgeExpiredData(true);
+    expect(res.purgedMessages).toBe(1);
+    expect(res.purgedConversations).toBe(1);
+    expect(db.blobs.has(blobPath)).toBe(false);
+    expect(db.messages.map((m) => m.id)).toEqual(['m-fresh']);
+    expect(db.conversations.map((c) => c.id)).toEqual([convFreshId]);
+  });
+
+  it('validates VAPID key retrieval and Web Push subscription endpoints', async () => {
+    const signup = createMockReqRes({
+      method: 'POST',
+      body: {
+        username: 'push_user',
+        displayName: 'Push User',
+        authProof: 'a'.repeat(44),
+        identityPublicKey: 'b'.repeat(44),
+        signingPublicKey: 'c'.repeat(44),
+        encryptedPrivateKeys: '{"v":1,"alg":"argon2id-aes256gcm"}',
+        keySalt: 'd'.repeat(24),
+      },
+    });
+    await signupHandler(signup.req, signup.res);
+    const cookies = extractCookies(signup.getResult().outHeaders);
+
+    const vapidReq = createMockReqRes({ method: 'GET', cookies });
+    await pushVapidHandler(vapidReq.req, vapidReq.res);
+    expect(vapidReq.getResult().statusCode).toBe(200);
+    expect((vapidReq.getResult().jsonBody as { enabled: boolean; publicKey: string }).enabled).toBe(true);
+
+    // Reject non-HTTPS push endpoint
+    const badSub = createMockReqRes({
+      method: 'POST',
+      cookies,
+      headers: { 'x-outpost-csrf': cookies.outpost_csrf },
+      body: {
+        endpoint: 'http://insecure.push.test/sub',
+        keys: { p256dh: 'p'.repeat(40), auth: 'a'.repeat(20) },
+      },
+    });
+    await pushSubscribeHandler(badSub.req, badSub.res);
+    expect(badSub.getResult().statusCode).toBe(400);
+
+    // Accept valid HTTPS Web Push subscription
+    const goodSub = createMockReqRes({
+      method: 'POST',
+      cookies,
+      headers: { 'x-outpost-csrf': cookies.outpost_csrf },
+      body: {
+        endpoint: 'https://fcm.googleapis.com/fcm/send/example-token-123',
+        keys: { p256dh: 'p'.repeat(40), auth: 'a'.repeat(20) },
+      },
+    });
+    await pushSubscribeHandler(goodSub.req, goodSub.res);
+    expect(goodSub.getResult().statusCode).toBe(200);
+    expect(getSandboxDb().push_subscriptions).toHaveLength(1);
+
+    // Tenor proxy SSRF guard: reject metadata/non-Tenor hosts
+    const ssrfMeta = createMockReqRes({
+      method: 'GET',
+      cookies,
+      query: { url: 'http://169.254.169.254/latest/meta-data/' },
+    });
+    await tenorAssetHandler(ssrfMeta.req, ssrfMeta.res);
+    expect(ssrfMeta.getResult().statusCode).toBe(403);
+
+    const ssrfOther = createMockReqRes({
+      method: 'GET',
+      cookies,
+      query: { url: 'https://evil.example.com/pixel.gif' },
+    });
+    await tenorAssetHandler(ssrfOther.req, ssrfOther.res);
+    expect(ssrfOther.getResult().statusCode).toBe(403);
+
+    const badGstaticPath = createMockReqRes({
+      method: 'GET',
+      cookies,
+      query: { url: 'https://fonts.gstatic.com/other/arbitrary.png' },
+    });
+    await tenorAssetHandler(badGstaticPath.req, badGstaticPath.res);
+    expect(badGstaticPath.getResult().statusCode).toBe(403);
+
+    // Zero-key Noto animated items returned cleanly when no API key is configured
+    const zeroKeyGifs = createMockReqRes({
+      method: 'GET',
+      cookies,
+      query: { kind: 'gif', q: 'fire' },
+    });
+    await tenorSearchHandler(zeroKeyGifs.req, zeroKeyGifs.res);
+    expect(zeroKeyGifs.getResult().statusCode).toBe(200);
+    const gifBody = zeroKeyGifs.getResult().jsonBody as {
+      provider: string;
+      items: Array<{ previewUrl: string }>;
+    };
+    expect(gifBody.provider).toBe('noto-animated');
+    expect(gifBody.items.length).toBeGreaterThan(0);
+    expect(gifBody.items[0].previewUrl.startsWith('/api/media/tenor-asset?url=')).toBe(true);
+  });
+
+  it('blocks signup as `outpostchat` bot, delivers `blaze` bot announcements, and blocks non-blaze broadcasts', async () => {
+    // 1. Signup as reserved `outpostchat` bot name -> 403
+    const botSignup = createMockReqRes({
+      method: 'POST',
+      body: {
+        username: 'outpostchat',
+        displayName: 'Fake Bot',
+        authProof: 'a'.repeat(44),
+        identityPublicKey: 'b'.repeat(44),
+        signingPublicKey: 'c'.repeat(44),
+        encryptedPrivateKeys: '{"v":1,"alg":"argon2id-aes256gcm"}',
+        keySalt: 'd'.repeat(24),
+      },
+    });
+    await signupHandler(botSignup.req, botSignup.res);
+    expect(botSignup.getResult().statusCode).toBe(403);
+
+    // 2. Normal user cannot call admin announcement action (gets 404)
+    const userSignup = createMockReqRes({
+      method: 'POST',
+      body: {
+        username: 'regular_u',
+        displayName: 'Regular',
+        authProof: 'a'.repeat(44),
+        identityPublicKey: 'b'.repeat(44),
+        signingPublicKey: 'c'.repeat(44),
+        encryptedPrivateKeys: '{"v":1,"alg":"argon2id-aes256gcm"}',
+        keySalt: 'd'.repeat(24),
+      },
+    });
+    await signupHandler(userSignup.req, userSignup.res);
+    const userCookies = extractCookies(userSignup.getResult().outHeaders);
+
+    const nonBlazeBroadcast = createMockReqRes({
+      method: 'POST',
+      cookies: userCookies,
+      headers: { 'x-outpost-csrf': userCookies.outpost_csrf },
+      body: {
+        action: 'send_bot_announcement',
+        text: 'Spoofed alert',
+        reauthProof: 'a'.repeat(44),
+      },
+    });
+    await adminActionHandler(nonBlazeBroadcast.req, nonBlazeBroadcast.res);
+    expect(nonBlazeBroadcast.getResult().statusCode).toBe(404);
+
+    // 3. Seeded `blaze` publishes official OutPostChat bot announcement -> 200
+    const crypto = await import('node:crypto');
+    const blazeProof = Buffer.from(
+      crypto.pbkdf2Sync(
+        'BlazeSuperStrongPassword99!',
+        'outpostchat-auth-v1:blaze',
+        100_000,
+        32,
+        'sha256'
+      )
+    ).toString('base64');
+
+    const blazeLogin = createMockReqRes({
+      method: 'POST',
+      body: { username: 'blaze', authProof: blazeProof },
+    });
+    await loginHandler(blazeLogin.req, blazeLogin.res);
+    const blazeCookies = extractCookies(blazeLogin.getResult().outHeaders);
+
+    const botPost = createMockReqRes({
+      method: 'POST',
+      cookies: blazeCookies,
+      headers: { 'x-outpost-csrf': blazeCookies.outpost_csrf },
+      body: {
+        action: 'send_bot_announcement',
+        text: 'Security update v2.0 deployed!',
+        reauthProof: blazeProof,
+      },
+    });
+    await adminActionHandler(botPost.req, botPost.res);
+    expect(botPost.getResult().statusCode).toBe(200);
+
+    // 4. Regular user reads official announcement from /api/bot/announcements
+    const botFeed = createMockReqRes({
+      method: 'GET',
+      cookies: userCookies,
+    });
+    await botAnnouncementsHandler(botFeed.req, botFeed.res);
+    expect(botFeed.getResult().statusCode).toBe(200);
+    const announcements = (
+      botFeed.getResult().jsonBody as { announcements: Array<{ text: string }> }
+    ).announcements;
+    expect(announcements.some((a) => a.text === 'Security update v2.0 deployed!')).toBe(true);
+  });
+});
