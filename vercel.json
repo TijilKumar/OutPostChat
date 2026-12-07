@@ -6,7 +6,7 @@
   "crons": [
     {
       "path": "/api/cron/purge",
-      "schedule": "0 * * * *"
+      "schedule": "0 0 * * *"
     }
   ],
   "rewrites": [
