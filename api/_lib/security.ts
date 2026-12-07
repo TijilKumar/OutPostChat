@@ -8,7 +8,9 @@ import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from './supabase
 
 export const SESSION_COOKIE = 'outpost_session';
 export const CSRF_COOKIE = 'outpost_csrf';
+export const DEVICE_COOKIE = 'outpost_did';
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
+const DEVICE_COOKIE_TTL_SECONDS = 60 * 60 * 24 * 365; // 1 year
 
 const globalSecrets = globalThis as unknown as {
   __devSessionSecret?: string;
@@ -246,6 +248,137 @@ export function getClientIpHash(req: VercelRequest): string {
   return hmacSha256Hex(getSessionSecret(), `ip:${getClientIp(req)}`);
 }
 
+export function hmacServerValue(namespace: string, value: string): string {
+  return hmacSha256Hex(getSessionSecret(), `${namespace}:${value}`);
+}
+
+export function createDeviceCookieValue(rawDeviceId: string): string {
+  const sig = hmacSha256Hex(getSessionSecret(), `did-cookie:${rawDeviceId}`);
+  return `${rawDeviceId}.${sig}`;
+}
+
+function parseDeviceCookie(cookieValue: string | undefined): string | null {
+  if (!cookieValue) return null;
+  const dot = cookieValue.indexOf('.');
+  if (dot <= 0) return null;
+  const raw = cookieValue.slice(0, dot);
+  if (!/^[a-z0-9-]{16,64}$/i.test(raw)) return null;
+  const sig = cookieValue.slice(dot + 1);
+  const expected = hmacSha256Hex(getSessionSecret(), `did-cookie:${raw}`);
+  const bufA = Buffer.from(sig, 'utf8');
+  const bufB = Buffer.from(expected, 'utf8');
+  if (bufA.length !== bufB.length || !crypto.timingSafeEqual(bufA, bufB)) {
+    return null;
+  }
+  return raw;
+}
+
+export interface DeviceSignals {
+  ipHash: string;
+  rawDeviceId: string | null;
+  deviceIdHash: string | null;
+  deviceFpHash: string | null;
+  ipDeviceHash: string | null;
+  hasClientDeviceSignals: boolean;
+}
+
+export function extractDeviceSignals(req: VercelRequest): DeviceSignals {
+  const ipHash = getClientIpHash(req);
+  const cookieDid = parseDeviceCookie(req.cookies?.[DEVICE_COOKIE]);
+  const headerDidRaw = req.headers['x-outpost-device-id'];
+  const headerDid =
+    typeof headerDidRaw === 'string' && /^[a-z0-9-]{16,64}$/i.test(headerDidRaw.trim())
+      ? headerDidRaw.trim()
+      : null;
+
+  // Prefer verified signed HttpOnly cookie, fall back to client header
+  const rawDeviceId = cookieDid ?? headerDid;
+
+  const headerFpRaw = req.headers['x-outpost-device-fp'];
+  const rawFp =
+    typeof headerFpRaw === 'string' && /^[a-f0-9]{64}$/i.test(headerFpRaw.trim())
+      ? headerFpRaw.trim().toLowerCase()
+      : null;
+
+  const deviceIdHash = rawDeviceId ? hmacSha256Hex(getSessionSecret(), `did:${rawDeviceId}`) : null;
+  const deviceFpHash = rawFp ? hmacSha256Hex(getSessionSecret(), `dfp:${rawFp}`) : null;
+
+  const devComposite = deviceFpHash ?? deviceIdHash;
+  const ipDeviceHash = devComposite
+    ? hmacSha256Hex(getSessionSecret(), `ipdev:${ipHash}:${devComposite}`)
+    : null;
+
+  return {
+    ipHash,
+    rawDeviceId,
+    deviceIdHash,
+    deviceFpHash,
+    ipDeviceHash,
+    hasClientDeviceSignals: Boolean(deviceIdHash || deviceFpHash),
+  };
+}
+
+export async function isDeviceOrIpBanned(
+  req: VercelRequest,
+  username?: string
+): Promise<boolean> {
+  const sig = extractDeviceSignals(req);
+
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin();
+    const checks: Array<PromiseLike<{ data: { id: string } | null }>> = [
+      sb
+        .from('banned_identifiers')
+        .select('id')
+        .eq('kind', 'ip_hash')
+        .eq('value', sig.ipHash)
+        .maybeSingle(),
+    ];
+    if (sig.deviceIdHash) {
+      checks.push(
+        sb
+          .from('banned_identifiers')
+          .select('id')
+          .eq('kind', 'device_id')
+          .eq('value', sig.deviceIdHash)
+          .maybeSingle()
+      );
+    }
+    if (sig.deviceFpHash) {
+      checks.push(
+        sb
+          .from('banned_identifiers')
+          .select('id')
+          .eq('kind', 'device_fp')
+          .eq('value', sig.deviceFpHash)
+          .maybeSingle()
+      );
+    }
+    if (username) {
+      checks.push(
+        sb
+          .from('banned_identifiers')
+          .select('id')
+          .eq('kind', 'username')
+          .eq('value', username.trim().toLowerCase())
+          .maybeSingle()
+      );
+    }
+    const results = await Promise.all(checks);
+    return results.some((r) => Boolean(r.data));
+  }
+
+  const db = getSandboxDb();
+  const normUser = username ? username.trim().toLowerCase() : null;
+  return db.banned_identifiers.some(
+    (b) =>
+      (b.kind === 'ip_hash' && b.value === sig.ipHash) ||
+      (sig.deviceIdHash !== null && b.kind === 'device_id' && b.value === sig.deviceIdHash) ||
+      (sig.deviceFpHash !== null && b.kind === 'device_fp' && b.value === sig.deviceFpHash) ||
+      (normUser !== null && b.kind === 'username' && b.value === normUser)
+  );
+}
+
 export async function hashPasswordArgon2id(authProof: string): Promise<string> {
   const salt = crypto.randomBytes(16);
   const hash = await argon2idAsync(Buffer.from(authProof, 'utf8'), salt, {
@@ -320,14 +453,21 @@ function parseSessionCookie(cookieValue: string | undefined): string | null {
 export function setAuthCookies(
   res: VercelResponse,
   cookieValue: string,
-  csrfToken: string
+  csrfToken: string,
+  deviceCookieValue?: string
 ): void {
   const isProd = process.env.NODE_ENV === 'production' || process.env.VERCEL === '1';
   const secureFlag = isProd ? '; Secure' : '';
-  res.setHeader('Set-Cookie', [
+  const cookies = [
     `${SESSION_COOKIE}=${encodeURIComponent(cookieValue)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${SESSION_TTL_SECONDS}${secureFlag}`,
     `${CSRF_COOKIE}=${encodeURIComponent(csrfToken)}; Path=/; SameSite=Strict; Max-Age=${SESSION_TTL_SECONDS}${secureFlag}`,
-  ]);
+  ];
+  if (deviceCookieValue) {
+    cookies.push(
+      `${DEVICE_COOKIE}=${encodeURIComponent(deviceCookieValue)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${DEVICE_COOKIE_TTL_SECONDS}${secureFlag}`
+    );
+  }
+  res.setHeader('Set-Cookie', cookies);
 }
 
 export function clearAuthCookies(res: VercelResponse): void {
@@ -412,17 +552,12 @@ export async function authenticateRequest(
   const rawToken = parseSessionCookie(req.cookies?.[SESSION_COOKIE]);
   if (!rawToken) return null;
   const tokenHash = sha256Hex(rawToken);
-  const ipHash = getClientIpHash(req);
+  if (await isDeviceOrIpBanned(req)) {
+    return null;
+  }
 
   if (isSupabaseConfigured()) {
     const sb = getSupabaseAdmin();
-    const { data: ipBan } = await sb
-      .from('banned_identifiers')
-      .select('id')
-      .eq('kind', 'ip_hash')
-      .eq('value', ipHash)
-      .maybeSingle();
-    if (ipBan) return null;
 
     const { data: session } = await sb
       .from('sessions')
@@ -479,9 +614,6 @@ export async function authenticateRequest(
 
   // Local Sandbox fallback
   const db = getSandboxDb();
-  if (db.banned_identifiers.some((b) => b.kind === 'ip_hash' && b.value === ipHash)) {
-    return null;
-  }
   const session = db.sessions.find((s) => s.token_hash === tokenHash);
   if (!session || session.revoked_at || new Date(session.expires_at).getTime() <= Date.now()) {
     return null;

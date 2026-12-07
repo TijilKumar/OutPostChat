@@ -84,9 +84,13 @@ export function App() {
     activeCall,
   } = useRealtimeAndCalls();
 
-  // Sync theme class on mount
+  // Sync theme class & mobile status bar theme-color on change
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute('content', theme === 'dark' ? '#17212B' : '#517DA2');
+    }
   }, [theme]);
 
   // Handle /admin URL route check (404 for non-blaze)
@@ -401,7 +405,7 @@ export function App() {
   };
 
   return (
-    <div className="fixed inset-0 h-[100dvh] w-full flex flex-col bg-[var(--tg-bg)] overflow-hidden">
+    <div className="fixed inset-0 w-full flex flex-col bg-[var(--tg-bg)] overflow-hidden">
       <PrivacyOverlay />
 
       {systemState.broadcastBanner && (
@@ -426,7 +430,7 @@ export function App() {
           onMouseDown={() => {
             resizingRef.current = true;
           }}
-          className="w-1 cursor-col-resize hover:bg-[var(--tg-accent)]/60 transition-colors shrink-0"
+          className="w-[3px] -ml-[1.5px] z-10 cursor-col-resize hover:bg-[var(--tg-accent)]/60 transition-colors shrink-0"
           title="Drag to resize sidebar"
         />
 
@@ -443,13 +447,13 @@ export function App() {
       </div>
 
       {/* Mobile Single-Pane Slide Layout (60fps GPU parallax like Telegram Mobile) */}
-      <div className="md:hidden relative flex-1 min-h-0 w-full overflow-hidden">
+      <div className="md:hidden relative flex-1 h-full min-h-0 w-full overflow-hidden">
         <motion.div
           animate={{
-            x: isMobileChatOpen && activeConversation ? '-22%' : '0%',
-            opacity: isMobileChatOpen && activeConversation ? 0.65 : 1,
+            x: isMobileChatOpen && activeConversation ? '-24%' : '0%',
+            opacity: isMobileChatOpen && activeConversation ? 0.55 : 1,
           }}
-          transition={{ type: 'tween', duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+          transition={{ type: 'tween', duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
           className="absolute inset-0 w-full h-full flex flex-col overflow-hidden will-change-transform"
         >
           <Sidebar

@@ -2,11 +2,15 @@ import crypto from 'node:crypto';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { z } from 'zod';
 import { computeServerSrpProofs } from '../../src/lib/srp';
+import { recordUserDevice } from '../_lib/deviceGuard';
 import { checkRateLimit } from '../_lib/ratelimit';
 import {
+  createDeviceCookieValue,
   createSessionTokens,
   ensureBlazeSeeded,
-  getClientIpHash,
+  extractDeviceSignals,
+  hmacServerValue,
+  isDeviceOrIpBanned,
   openAndConsumeSrpSession,
   setAuthCookies,
   verifySameOrigin,
@@ -36,7 +40,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   await ensureBlazeSeeded();
 
-  const ipHash = getClientIpHash(req);
+  const deviceSignals = extractDeviceSignals(req);
+  const ipHash = deviceSignals.ipHash;
   const rl = await checkRateLimit('auth', `login:${ipHash}`);
   if (!rl.success) {
     return res.status(429).json({ error: 'Too many login attempts. Try again later.' });
@@ -50,6 +55,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const { username, A, M1, srpSessionToken } = parsed.data;
   const AHex = A.toLowerCase();
   const M1Hex = M1.toLowerCase();
+
+  if (await isDeviceOrIpBanned(req)) {
+    return res.status(403).json({ error: 'Access denied: this IP or device has been banned.' });
+  }
 
   // Strictly mandatory, single-use SRP session verification
   const srpSession = await openAndConsumeSrpSession(srpSessionToken, username, AHex);
@@ -78,18 +87,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     Buffer.from(expectedProofs.M1Hex, 'hex')
   );
 
+  const rawDeviceId = deviceSignals.rawDeviceId ?? crypto.randomUUID();
+  const effectiveSignals = deviceSignals.deviceIdHash
+    ? deviceSignals
+    : {
+        ...deviceSignals,
+        rawDeviceId,
+        deviceIdHash: hmacServerValue('did', rawDeviceId),
+      };
+  const deviceCookieValue = createDeviceCookieValue(rawDeviceId);
+
   if (isSupabaseConfigured()) {
     const sb = getSupabaseAdmin();
-
-    const { data: ipBan } = await sb
-      .from('banned_identifiers')
-      .select('id')
-      .eq('kind', 'ip_hash')
-      .eq('value', ipHash)
-      .maybeSingle();
-    if (ipBan) {
-      return res.status(403).json({ error: 'Access denied' });
-    }
 
     const { data: user } = await sb
       .from('users')
@@ -115,16 +124,21 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     const { cookieValue, tokenHash, csrfToken, expiresAtIso } = createSessionTokens();
-    await sb.from('sessions').insert({
-      user_id: user.id,
-      token_hash: tokenHash,
-      ip_hash: ipHash,
-      user_agent_summary: String(req.headers['user-agent'] ?? '').slice(0, 120),
-      expires_at: expiresAtIso,
-    });
-    await sb.from('users').update({ last_seen_at: now }).eq('id', user.id);
+    await Promise.all([
+      sb.from('sessions').insert({
+        user_id: user.id,
+        token_hash: tokenHash,
+        ip_hash: ipHash,
+        device_id_hash: effectiveSignals.deviceIdHash,
+        device_fp_hash: effectiveSignals.deviceFpHash,
+        user_agent_summary: String(req.headers['user-agent'] ?? '').slice(0, 120),
+        expires_at: expiresAtIso,
+      }),
+      sb.from('users').update({ last_seen_at: now }).eq('id', user.id),
+      recordUserDevice(user.id, effectiveSignals),
+    ]);
 
-    setAuthCookies(res, cookieValue, csrfToken);
+    setAuthCookies(res, cookieValue, csrfToken, deviceCookieValue);
 
     return res.status(200).json({
       M2: expectedProofs.M2Hex,
@@ -147,9 +161,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   // Sandbox fallback
   const db = getSandboxDb();
-  if (db.banned_identifiers.some((b) => b.kind === 'ip_hash' && b.value === ipHash)) {
-    return res.status(403).json({ error: 'Access denied' });
-  }
   const user = db.users.find((u) => u.username === username);
   if (!user || !user.srp_verifier || !proofMatch) {
     return res.status(401).json({ error: 'Invalid username or password' });
@@ -170,13 +181,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     user_id: user.id,
     token_hash: tokenHash,
     ip_hash: ipHash,
+    device_id_hash: effectiveSignals.deviceIdHash,
+    device_fp_hash: effectiveSignals.deviceFpHash,
     user_agent_summary: String(req.headers['user-agent'] ?? '').slice(0, 120),
     expires_at: expiresAtIso,
     revoked_at: null,
     created_at: now,
   });
   user.last_seen_at = now;
-  setAuthCookies(res, cookieValue, csrfToken);
+  await recordUserDevice(user.id, effectiveSignals);
+  setAuthCookies(res, cookieValue, csrfToken, deviceCookieValue);
 
   return res.status(200).json({
     M2: expectedProofs.M2Hex,

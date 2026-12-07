@@ -1,12 +1,21 @@
 import crypto from 'node:crypto';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { z } from 'zod';
+import {
+  checkSignupDeviceCooldown,
+  formatRemainingCooldown,
+  recordSignupDeviceCooldown,
+  recordUserDevice,
+} from '../_lib/deviceGuard';
 import { checkRateLimit } from '../_lib/ratelimit';
 import {
+  createDeviceCookieValue,
   createSessionTokens,
   ensureBlazeSeeded,
-  getClientIpHash,
+  extractDeviceSignals,
   hashPasswordArgon2id,
+  hmacServerValue,
+  isDeviceOrIpBanned,
   setAuthCookies,
   verifySameOrigin,
 } from '../_lib/security';
@@ -39,7 +48,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   await ensureBlazeSeeded();
 
-  const ipHash = getClientIpHash(req);
+  const deviceSignals = extractDeviceSignals(req);
+  const ipHash = deviceSignals.ipHash;
+
   const rl = await checkRateLimit('auth', `signup:${ipHash}`);
   if (!rl.success) {
     return res.status(429).json({ error: 'Too many signup attempts. Try again shortly.' });
@@ -54,6 +65,33 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (data.username === 'blaze' || data.username === 'outpostchat') {
     return res.status(403).json({ error: 'This username is reserved' });
   }
+
+  // Enforce IP + Device + Username ban check BEFORE cooldown or account creation
+  if (await isDeviceOrIpBanned(req, data.username)) {
+    return res.status(403).json({
+      error: 'Registration denied: this IP or device has been banned.',
+    });
+  }
+
+  // Enforce 4-hour device + IP+device cooldown so one device cannot spam accounts
+  const cooldown = await checkSignupDeviceCooldown(deviceSignals);
+  if (!cooldown.allowed) {
+    const waitLabel = formatRemainingCooldown(cooldown.retryAfterMs);
+    return res.status(429).json({
+      error: `Only 1 account can be created from this device every 4 hours. Try again in ${waitLabel}.`,
+    });
+  }
+
+  // Mint/preserve persistent signed HttpOnly device cookie
+  const rawDeviceId = deviceSignals.rawDeviceId ?? crypto.randomUUID();
+  const effectiveSignals = deviceSignals.deviceIdHash
+    ? deviceSignals
+    : {
+        ...deviceSignals,
+        rawDeviceId,
+        deviceIdHash: hmacServerValue('did', rawDeviceId),
+      };
+  const deviceCookieValue = createDeviceCookieValue(rawDeviceId);
 
   const passwordHash = await hashPasswordArgon2id(crypto.randomBytes(32).toString('hex'));
   const srpSalt = data.srpSalt.toLowerCase();
@@ -75,14 +113,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
     if (sys && !sys.registration_open) {
       return res.status(403).json({ error: 'New registrations are currently closed' });
-    }
-
-    const [{ data: ipBanned }, { data: userBanned }] = await Promise.all([
-      sb.from('banned_identifiers').select('id').eq('kind', 'ip_hash').eq('value', ipHash).maybeSingle(),
-      sb.from('banned_identifiers').select('id').eq('kind', 'username').eq('value', data.username).maybeSingle(),
-    ]);
-    if (ipBanned || userBanned) {
-      return res.status(403).json({ error: 'Registration denied' });
     }
 
     const { data: existing } = await sb
@@ -118,13 +148,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(409).json({ error: 'Could not create account (username may already exist)' });
     }
 
-    await sb.from('sessions').insert({
-      user_id: userId,
-      token_hash: tokenHash,
-      ip_hash: ipHash,
-      user_agent_summary: String(req.headers['user-agent'] ?? '').slice(0, 120),
-      expires_at: expiresAtIso,
-    });
+    await Promise.all([
+      sb.from('sessions').insert({
+        user_id: userId,
+        token_hash: tokenHash,
+        ip_hash: ipHash,
+        device_id_hash: effectiveSignals.deviceIdHash,
+        device_fp_hash: effectiveSignals.deviceFpHash,
+        user_agent_summary: String(req.headers['user-agent'] ?? '').slice(0, 120),
+        expires_at: expiresAtIso,
+      }),
+      recordUserDevice(userId, effectiveSignals),
+      ...(deviceSignals.hasClientDeviceSignals ? [recordSignupDeviceCooldown(effectiveSignals)] : []),
+    ]);
   } else {
     const db = getSandboxDb();
     if (db.system_settings.maintenance_mode) {
@@ -132,15 +168,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
     if (!db.system_settings.registration_open) {
       return res.status(403).json({ error: 'New registrations are currently closed' });
-    }
-    if (
-      db.banned_identifiers.some(
-        (b) =>
-          (b.kind === 'ip_hash' && b.value === ipHash) ||
-          (b.kind === 'username' && b.value === data.username)
-      )
-    ) {
-      return res.status(403).json({ error: 'Registration denied' });
     }
     if (db.users.some((u) => u.username === data.username)) {
       return res.status(409).json({ error: 'Username is already taken' });
@@ -176,14 +203,21 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       user_id: userId,
       token_hash: tokenHash,
       ip_hash: ipHash,
+      device_id_hash: effectiveSignals.deviceIdHash,
+      device_fp_hash: effectiveSignals.deviceFpHash,
       user_agent_summary: String(req.headers['user-agent'] ?? '').slice(0, 120),
       expires_at: expiresAtIso,
       revoked_at: null,
       created_at: now,
     });
+
+    await Promise.all([
+      recordUserDevice(userId, effectiveSignals),
+      ...(deviceSignals.hasClientDeviceSignals ? [recordSignupDeviceCooldown(effectiveSignals)] : []),
+    ]);
   }
 
-  setAuthCookies(res, cookieValue, csrfToken);
+  setAuthCookies(res, cookieValue, csrfToken, deviceCookieValue);
 
   return res.status(201).json({
     user: {

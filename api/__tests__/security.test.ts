@@ -134,6 +134,8 @@ describe('API Hardening, Zero-IDOR, Immutable Username & Blaze 404 Guard', () =>
     const db = getSandboxDb();
     db.users = [];
     db.sessions = [];
+    db.user_devices = [];
+    db.signup_cooldowns = [];
     db.conversations = [];
     db.messages = [];
     db.banned_identifiers = [];
@@ -828,5 +830,203 @@ describe('API Hardening, Zero-IDOR, Immutable Username & Blaze 404 Guard', () =>
       bundle: { oneTimePrekey: { keyId: string } | null };
     };
     expect(b2.bundle.oneTimePrekey).toBeNull();
+  });
+
+  it('enforces 4-hour device signup cooldown and bans both IP and device on admin ban_user', async () => {
+    const devAId = 'device-aaaa-1111-2222-3333';
+    const devAFp = 'a'.repeat(64);
+    const devBId = 'device-bbbb-4444-5555-6666';
+    const devBFp = 'b'.repeat(64);
+
+    // 1. First signup from Device A on IP 10.0.0.1 -> 201 + sets outpost_did cookie
+    const s1 = createMockReqRes({
+      method: 'POST',
+      headers: {
+        'x-forwarded-for': '10.0.0.1',
+        'x-outpost-device-id': devAId,
+        'x-outpost-device-fp': devAFp,
+      },
+      body: {
+        username: 'devuser_1',
+        displayName: 'Device User 1',
+        ...SAMPLE_SRP,
+        identityPublicKey: 'b'.repeat(44),
+        signingPublicKey: 'c'.repeat(44),
+        encryptedPrivateKeys: '{"v":1,"alg":"argon2id-aes256gcm"}',
+        keySalt: 'd'.repeat(24),
+      },
+    });
+    await signupHandler(s1.req, s1.res);
+    expect(s1.getResult().statusCode).toBe(201);
+    const s1Cookies = extractCookies(s1.getResult().outHeaders);
+    expect(s1Cookies.outpost_did).toBeTruthy();
+
+    // 2. Second signup from same Device A (even via VPN/different IP) within 4h -> 429
+    const s2 = createMockReqRes({
+      method: 'POST',
+      headers: {
+        'x-forwarded-for': '10.0.0.99',
+        'x-outpost-device-id': devAId,
+        'x-outpost-device-fp': devAFp,
+      },
+      body: {
+        username: 'devuser_2',
+        displayName: 'Device User 2',
+        ...SAMPLE_SRP,
+        identityPublicKey: 'b'.repeat(44),
+        signingPublicKey: 'c'.repeat(44),
+        encryptedPrivateKeys: '{"v":1,"alg":"argon2id-aes256gcm"}',
+        keySalt: 'd'.repeat(24),
+      },
+    });
+    await signupHandler(s2.req, s2.res);
+    expect(s2.getResult().statusCode).toBe(429);
+
+    // 3. Incognito / cleared storage attempt (new deviceId, same deviceFingerprint) -> 429
+    const s3 = createMockReqRes({
+      method: 'POST',
+      headers: {
+        'x-forwarded-for': '10.0.0.1',
+        'x-outpost-device-id': 'device-fresh-incognito-0001',
+        'x-outpost-device-fp': devAFp,
+      },
+      body: {
+        username: 'devuser_3',
+        displayName: 'Incognito User',
+        ...SAMPLE_SRP,
+        identityPublicKey: 'b'.repeat(44),
+        signingPublicKey: 'c'.repeat(44),
+        encryptedPrivateKeys: '{"v":1,"alg":"argon2id-aes256gcm"}',
+        keySalt: 'd'.repeat(24),
+      },
+    });
+    await signupHandler(s3.req, s3.res);
+    expect(s3.getResult().statusCode).toBe(429);
+
+    // 4. Different device (Device B) on the SAME Wi-Fi IP 10.0.0.1 -> 201 allowed!
+    const s4 = createMockReqRes({
+      method: 'POST',
+      headers: {
+        'x-forwarded-for': '10.0.0.1',
+        'x-outpost-device-id': devBId,
+        'x-outpost-device-fp': devBFp,
+      },
+      body: {
+        username: 'devuser_b',
+        displayName: 'Device B User',
+        ...SAMPLE_SRP,
+        identityPublicKey: 'b'.repeat(44),
+        signingPublicKey: 'c'.repeat(44),
+        encryptedPrivateKeys: '{"v":1,"alg":"argon2id-aes256gcm"}',
+        keySalt: 'd'.repeat(24),
+      },
+    });
+    await signupHandler(s4.req, s4.res);
+    expect(s4.getResult().statusCode).toBe(201);
+
+    // 5. Expire Device A cooldown (> 4 hours) -> Device A can create a new account again -> 201
+    const db = getSandboxDb();
+    db.signup_cooldowns.forEach((c) => {
+      c.expires_at = new Date(Date.now() - 1000).toISOString();
+    });
+    const s5 = createMockReqRes({
+      method: 'POST',
+      headers: {
+        'x-forwarded-for': '10.0.0.5',
+        'x-outpost-device-id': devAId,
+        'x-outpost-device-fp': devAFp,
+      },
+      body: {
+        username: 'devuser_after4h',
+        displayName: 'After 4h User',
+        ...SAMPLE_SRP,
+        identityPublicKey: 'b'.repeat(44),
+        signingPublicKey: 'c'.repeat(44),
+        encryptedPrivateKeys: '{"v":1,"alg":"argon2id-aes256gcm"}',
+        keySalt: 'd'.repeat(24),
+      },
+    });
+    await signupHandler(s5.req, s5.res);
+    expect(s5.getResult().statusCode).toBe(201);
+
+    // 6. Admin `blaze` bans `devuser_b` -> bans IP (10.0.0.1) + Device B ID + Device B FP
+    const blazeLoginSrp = await runSrpHandshake('blaze', 'BlazeSuperStrongPassword99!');
+    const blazeLogin = createMockReqRes({
+      method: 'POST',
+      headers: { 'x-forwarded-for': '10.0.0.200' },
+      body: {
+        username: 'blaze',
+        A: blazeLoginSrp.A,
+        M1: blazeLoginSrp.M1,
+        srpSessionToken: blazeLoginSrp.srpSessionToken,
+      },
+    });
+    await loginHandler(blazeLogin.req, blazeLogin.res);
+    expect(blazeLogin.getResult().statusCode).toBe(200);
+    const blazeCookies = extractCookies(blazeLogin.getResult().outHeaders);
+
+    const reauthSrp = await runSrpHandshake('blaze', 'BlazeSuperStrongPassword99!');
+    const banReq = createMockReqRes({
+      method: 'POST',
+      cookies: blazeCookies,
+      headers: {
+        'x-outpost-csrf': blazeCookies.outpost_csrf,
+        'x-forwarded-for': '10.0.0.200',
+      },
+      body: {
+        action: 'ban_user',
+        targetUsername: 'devuser_b',
+        reason: 'Abuse',
+        reauthSrp: {
+          A: reauthSrp.A,
+          M1: reauthSrp.M1,
+          srpSessionToken: reauthSrp.srpSessionToken,
+        },
+      },
+    });
+    await adminActionHandler(banReq.req, banReq.res);
+    expect(banReq.getResult().statusCode).toBe(200);
+
+    // 7. Banned user tries to make a new account from same IP (with new device) -> 403
+    const evaderSameIp = createMockReqRes({
+      method: 'POST',
+      headers: {
+        'x-forwarded-for': '10.0.0.1',
+        'x-outpost-device-id': 'device-cccc-7777-8888-9999',
+        'x-outpost-device-fp': 'c'.repeat(64),
+      },
+      body: {
+        username: 'evader_ip',
+        displayName: 'Evader IP',
+        ...SAMPLE_SRP,
+        identityPublicKey: 'b'.repeat(44),
+        signingPublicKey: 'c'.repeat(44),
+        encryptedPrivateKeys: '{"v":1,"alg":"argon2id-aes256gcm"}',
+        keySalt: 'd'.repeat(24),
+      },
+    });
+    await signupHandler(evaderSameIp.req, evaderSameIp.res);
+    expect(evaderSameIp.getResult().statusCode).toBe(403);
+
+    // 8. Banned user tries to make a new account from same Device B (on new IP/VPN) -> 403
+    const evaderSameDev = createMockReqRes({
+      method: 'POST',
+      headers: {
+        'x-forwarded-for': '172.16.88.88',
+        'x-outpost-device-id': devBId,
+        'x-outpost-device-fp': devBFp,
+      },
+      body: {
+        username: 'evader_dev',
+        displayName: 'Evader Dev',
+        ...SAMPLE_SRP,
+        identityPublicKey: 'b'.repeat(44),
+        signingPublicKey: 'c'.repeat(44),
+        encryptedPrivateKeys: '{"v":1,"alg":"argon2id-aes256gcm"}',
+        keySalt: 'd'.repeat(24),
+      },
+    });
+    await signupHandler(evaderSameDev.req, evaderSameDev.res);
+    expect(evaderSameDev.getResult().statusCode).toBe(403);
   });
 });

@@ -1,3 +1,5 @@
+import { getClientDeviceHeaders } from './device';
+
 function getCsrfToken(): string {
   const cookies = document.cookie.split(';');
   for (const part of cookies) {
@@ -31,6 +33,18 @@ export async function apiFetch<T = unknown>(
     if (csrf) {
       headers.set('X-OutPost-CSRF', csrf);
     }
+  }
+
+  try {
+    const { deviceId, deviceFingerprint } = await getClientDeviceHeaders();
+    if (deviceId && !headers.has('X-OutPost-Device-Id')) {
+      headers.set('X-OutPost-Device-Id', deviceId);
+    }
+    if (deviceFingerprint && !headers.has('X-OutPost-Device-FP')) {
+      headers.set('X-OutPost-Device-FP', deviceFingerprint);
+    }
+  } catch {
+    // Ignore device header failures in restricted environments
   }
 
   const res = await fetch(url, {

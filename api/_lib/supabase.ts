@@ -66,9 +66,27 @@ export interface SandboxDb {
     user_id: string;
     token_hash: string;
     ip_hash: string | null;
+    device_id_hash: string | null;
+    device_fp_hash: string | null;
     user_agent_summary: string | null;
     expires_at: string;
     revoked_at: string | null;
+    created_at: string;
+  }>;
+  user_devices: Array<{
+    id: string;
+    user_id: string;
+    ip_hash: string;
+    device_id_hash: string | null;
+    device_fp_hash: string | null;
+    last_seen_at: string;
+    created_at: string;
+  }>;
+  signup_cooldowns: Array<{
+    id: string;
+    identifier_kind: 'device_id' | 'device_fp' | 'ip_device';
+    identifier_hash: string;
+    expires_at: string;
     created_at: string;
   }>;
   conversations: Array<{
@@ -108,7 +126,7 @@ export interface SandboxDb {
   };
   banned_identifiers: Array<{
     id: string;
-    kind: 'ip_hash' | 'username';
+    kind: 'ip_hash' | 'device_id' | 'device_fp' | 'username';
     value: string;
     reason: string;
     created_by: string;
@@ -157,6 +175,8 @@ export function getSandboxDb(): SandboxDb {
     globalForSandbox.__outpostSandboxDb = {
       users: [],
       sessions: [],
+      user_devices: [],
+      signup_cooldowns: [],
       conversations: [],
       messages: [],
       system_settings: {

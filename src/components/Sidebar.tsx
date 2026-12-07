@@ -7,17 +7,23 @@ import {
   Check,
   CheckCheck,
   Edit3,
+  FileText,
+  Image as ImageIcon,
   Lock,
   LogOut,
   Menu,
+  Mic,
   Moon,
   Phone,
   Pin,
+  PinOff,
   Search,
   Shield,
   ShieldAlert,
+  Sparkles,
   Sun,
   User,
+  Video,
   X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
@@ -38,19 +44,23 @@ interface SidebarProps {
   onStartDirectCall: (convId: string, peer: PublicUser) => void;
 }
 
-function previewText(conv: ConversationSummary): string {
+function previewMeta(conv: ConversationSummary): {
+  tag?: string;
+  text: string;
+  icon?: 'photo' | 'video' | 'voice' | 'file' | 'sticker';
+} {
   const lm = conv.lastMessage;
-  if (!lm) return 'Encrypted chat ready';
-  if (lm.decryptionError) return 'Verification failed';
+  if (!lm) return { text: 'Encrypted chat ready' };
+  if (lm.decryptionError) return { text: 'Verification failed' };
   const p = lm.decrypted;
-  if (!p) return 'Encrypted message';
-  if (p.kind === 'sticker') return 'Sticker';
-  if (p.kind === 'gif') return 'GIF';
-  if (p.kind === 'image') return p.text ? `Photo: ${p.text}` : 'Photo';
-  if (p.kind === 'video') return p.text ? `Video: ${p.text}` : 'Video';
-  if (p.kind === 'voice') return 'Voice message';
-  if (p.kind === 'file') return p.media?.fileName ?? 'Document';
-  return p.text ?? '';
+  if (!p) return { text: 'Encrypted message' };
+  if (p.kind === 'sticker') return { tag: 'Sticker', text: '', icon: 'sticker' };
+  if (p.kind === 'gif') return { tag: 'GIF', text: p.gifTitle ?? '', icon: 'sticker' };
+  if (p.kind === 'image') return { tag: 'Photo', text: p.text ?? '', icon: 'photo' };
+  if (p.kind === 'video') return { tag: 'Video', text: p.text ?? '', icon: 'video' };
+  if (p.kind === 'voice') return { tag: 'Voice message', text: '', icon: 'voice' };
+  if (p.kind === 'file') return { tag: p.media?.fileName ?? 'Document', text: '', icon: 'file' };
+  return { text: p.text ?? '' };
 }
 
 function formatListTime(iso: string): string {
@@ -59,6 +69,10 @@ function formatListTime(iso: string): string {
     const now = new Date();
     if (d.toDateString() === now.toDateString()) {
       return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    }
+    const diffDays = Math.floor((now.getTime() - d.getTime()) / 86_400_000);
+    if (diffDays < 7) {
+      return d.toLocaleDateString([], { weekday: 'short' });
     }
     return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
   } catch {
@@ -81,6 +95,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const pinnedConvIds = useAppStore((s) => s.pinnedConvIds);
   const mutedConvIds = useAppStore((s) => s.mutedConvIds);
   const togglePinConversation = useAppStore((s) => s.togglePinConversation);
+  const toggleMuteConversation = useAppStore((s) => s.toggleMuteConversation);
   const upsertConversation = useAppStore((s) => s.upsertConversation);
   const theme = useAppStore((s) => s.theme);
   const setTheme = useAppStore((s) => s.setTheme);
@@ -91,25 +106,55 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [searchOpen, setSearchOpen] = useState(false);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const [desktopSearchFocused, setDesktopSearchFocused] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<PublicUser[]>([]);
   const [searching, setSearching] = useState(false);
   const [folderTab, setFolderTab] = useState<'all' | 'unread' | 'pinned'>('all');
   const [pushDismissed, setPushDismissed] = useState(false);
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    conv: ConversationSummary;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [mobileSheetConv, setMobileSheetConv] = useState<ConversationSummary | null>(null);
+
+  const desktopSearchRef = useRef<HTMLInputElement | null>(null);
+  const mobileSearchRef = useRef<HTMLInputElement | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+
+  const isSearching = mobileSearchOpen || searchQuery.trim().length > 0;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setSearchOpen(true);
-        setTimeout(() => searchInputRef.current?.focus(), 40);
+        if (window.innerWidth >= 768) {
+          desktopSearchRef.current?.focus();
+        } else {
+          setMobileSearchOpen(true);
+          setTimeout(() => mobileSearchRef.current?.focus(), 40);
+        }
+      } else if (e.key === 'Escape') {
+        setContextMenu(null);
+        if (searchQuery) setSearchQuery('');
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    window.addEventListener('click', close);
+    window.addEventListener('scroll', close, true);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('scroll', close, true);
+    };
+  }, [contextMenu]);
 
   useEffect(() => {
     const q = searchQuery.trim().toLowerCase().replace(/^@/, '');
@@ -129,7 +174,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       } finally {
         setSearching(false);
       }
-    }, 200);
+    }, 180);
 
     return () => window.clearTimeout(timer);
   }, [searchQuery]);
@@ -143,7 +188,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
       upsertConversation(res.conversation);
       setSearchQuery('');
       setSearchResults([]);
-      setSearchOpen(false);
+      setMobileSearchOpen(false);
+      setDesktopSearchFocused(false);
       setActiveView('chat');
       onSelectConversation(res.conversation.id);
       if (alsoCall) {
@@ -178,8 +224,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   const openSearchMode = () => {
-    setSearchOpen(true);
-    setTimeout(() => searchInputRef.current?.focus(), 50);
+    if (window.innerWidth >= 768) {
+      desktopSearchRef.current?.focus();
+    } else {
+      setMobileSearchOpen(true);
+      setTimeout(() => mobileSearchRef.current?.focus(), 50);
+    }
   };
 
   const showPushPrompt =
@@ -202,88 +252,217 @@ export const Sidebar: React.FC<SidebarProps> = ({
       return b.lastMessageAt.localeCompare(a.lastMessageAt);
     });
 
+  const cleanQ = searchQuery.trim().toLowerCase().replace(/^@/, '');
+  const matchingLocalConvs = cleanQ
+    ? conversations.filter(
+        (c) =>
+          c.peer.displayName.toLowerCase().includes(cleanQ) ||
+          c.peer.username.toLowerCase().includes(cleanQ)
+      )
+    : [];
+
   const totalUnread = conversations.reduce((acc, c) => acc + (c.unreadCount > 0 ? 1 : 0), 0);
+  const pinnedCount = conversations.filter((c) => pinnedConvIds[c.id] || c.isPinned).length;
   const isBlaze = user?.username === 'blaze' && user?.role === 'SUPER_ADMIN';
 
   return (
-    <aside className="relative h-full w-full flex flex-col bg-[var(--tg-sidebar)] border-r border-[var(--tg-border)] select-none transition-colors duration-200">
-      {/* Authentic Telegram Top App Bar */}
-      <div className="h-14 px-2.5 sm:px-3 flex items-center justify-between gap-2 bg-[#517DA2] text-white dark:bg-[#17212B] dark:text-[#F5F5F5] shrink-0">
-        {searchOpen ? (
-          <div className="flex-1 flex items-center gap-2">
+    <aside className="relative h-full w-full flex flex-col bg-[var(--tg-sidebar)] md:border-r md:border-[var(--tg-border)] select-none transition-colors duration-200">
+      {/* ===================================================================== */}
+      {/* DESKTOP TOP HEADER: Telegram Desktop / Web K Pill Search + Hamburger  */}
+      {/* ===================================================================== */}
+      <div className="hidden md:flex h-[56px] px-3 items-center gap-2.5 bg-[var(--tg-header-desktop)] shrink-0">
+        {searchQuery ? (
+          <button
+            type="button"
+            onClick={() => {
+              setSearchQuery('');
+              setSearchResults([]);
+              desktopSearchRef.current?.blur();
+            }}
+            aria-label="Back to chats"
+            className="w-9 h-9 rounded-full hover:bg-[var(--tg-surface)] text-[var(--tg-muted)] hover:text-[var(--tg-text)] flex items-center justify-center transition cursor-pointer shrink-0"
+          >
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setDrawerOpen(true)}
+            aria-label="Open menu"
+            className="w-9 h-9 rounded-full hover:bg-[var(--tg-surface)] text-[var(--tg-muted)] hover:text-[var(--tg-text)] flex items-center justify-center transition cursor-pointer shrink-0"
+          >
+            <Menu className="w-5 h-5" />
+          </button>
+        )}
+
+        <div
+          className={`flex-1 h-[38px] rounded-full px-3.5 flex items-center gap-2 transition-all border ${
+            desktopSearchFocused || searchQuery
+              ? 'bg-[var(--tg-sidebar)] border-[var(--tg-accent)] shadow-[0_0_0_1px_var(--tg-accent)]'
+              : 'bg-[var(--tg-surface)] border-transparent hover:bg-[var(--tg-surface-hover)]'
+          }`}
+        >
+          <Search
+            className={`w-4 h-4 shrink-0 transition-colors ${
+              desktopSearchFocused ? 'text-[var(--tg-accent)]' : 'text-[var(--tg-muted)]'
+            }`}
+          />
+          <input
+            ref={desktopSearchRef}
+            type="text"
+            value={searchQuery}
+            onFocus={() => setDesktopSearchFocused(true)}
+            onBlur={() => setDesktopSearchFocused(false)}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search"
+            className="flex-1 min-w-0 bg-transparent text-[14px] text-[var(--tg-text)] placeholder:text-[var(--tg-muted)] focus:outline-none"
+          />
+          {searchQuery ? (
             <button
               type="button"
               onClick={() => {
-                setSearchOpen(false);
                 setSearchQuery('');
+                desktopSearchRef.current?.focus();
               }}
-              className="p-2 rounded-full hover:bg-white/10 cursor-pointer"
-              aria-label="Close search"
+              className="p-0.5 rounded-full text-[var(--tg-muted)] hover:text-[var(--tg-text)] cursor-pointer"
+              aria-label="Clear search"
             >
-              <ArrowLeft className="w-5 h-5" />
+              <X className="w-4 h-4" />
             </button>
-            <input
-              ref={searchInputRef}
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search @username..."
-              className="flex-1 bg-transparent text-[16px] sm:text-sm py-1.5 placeholder:text-white/70 focus:outline-none"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                className="p-1.5 opacity-80 hover:opacity-100 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            )}
-          </div>
-        ) : (
-          <>
-            <div className="flex items-center gap-3 min-w-0">
-              <button
-                type="button"
-                onClick={() => setDrawerOpen(true)}
-                aria-label="Open menu"
-                className="p-2 rounded-full hover:bg-white/10 transition cursor-pointer shrink-0"
-              >
-                <Menu className="w-5 h-5" />
-              </button>
-              <div className="text-[19px] font-semibold tracking-tight leading-tight truncate">
-                OutPostChat
-              </div>
-            </div>
-
-            <div className="flex items-center gap-0.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-                aria-label="Toggle theme"
-                title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Night Mode'}
-                className="p-2 rounded-full hover:bg-white/12 transition cursor-pointer"
-              >
-                {theme === 'dark' ? <Sun className="w-[18px] h-[18px]" /> : <Moon className="w-[18px] h-[18px]" />}
-              </button>
-              <button
-                type="button"
-                onClick={openSearchMode}
-                aria-label="Search users"
-                title="Search @username (Ctrl+K)"
-                className="p-2 rounded-full hover:bg-white/12 transition cursor-pointer"
-              >
-                <Search className="w-5 h-5" />
-              </button>
-            </div>
-          </>
-        )}
+          ) : (
+            <kbd className="hidden lg:inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium text-[var(--tg-muted)] bg-[var(--tg-sidebar)]/80 border border-[var(--tg-border)]">
+              Ctrl K
+            </kbd>
+          )}
+        </div>
       </div>
 
-      {/* Telegram Folder Tabs Strip with Animated Underline */}
-      {!searchOpen && (
-        <div className="px-3 flex items-center justify-between border-b border-[var(--tg-border)] shrink-0">
-          <div className="flex items-center gap-4">
+      {/* Desktop Folder Tabs Strip */}
+      {!searchQuery && (
+        <div className="hidden md:flex px-3 items-center gap-1 border-b border-[var(--tg-border)] bg-[var(--tg-header-desktop)] shrink-0">
+          {([
+            { id: 'all', label: 'All Chats', count: 0 },
+            { id: 'unread', label: 'Unread', count: totalUnread },
+            { id: 'pinned', label: 'Pinned', count: pinnedCount > 1 ? pinnedCount : 0 },
+          ] as const).map((tab) => {
+            const active = folderTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setFolderTab(tab.id)}
+                className={`relative px-2.5 py-2.5 text-[13px] font-semibold transition cursor-pointer flex items-center gap-1.5 ${
+                  active
+                    ? 'text-[var(--tg-accent)]'
+                    : 'text-[var(--tg-muted)] hover:text-[var(--tg-text)]'
+                }`}
+              >
+                <span>{tab.label}</span>
+                {tab.count > 0 && (
+                  <span
+                    className={`px-1.5 min-w-[18px] h-[18px] rounded-full text-[10px] font-bold flex items-center justify-center tabular-nums ${
+                      active
+                        ? 'bg-[var(--tg-accent)] text-white'
+                        : 'bg-[var(--tg-surface)] text-[var(--tg-muted)]'
+                    }`}
+                  >
+                    {tab.count}
+                  </span>
+                )}
+                {active && (
+                  <motion.div
+                    layoutId="tgDesktopFolderLine"
+                    transition={{ type: 'spring', stiffness: 450, damping: 34 }}
+                    className="absolute bottom-0 left-1 right-1 h-[3px] rounded-t-full bg-[var(--tg-accent)]"
+                  />
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MOBILE TOP HEADER: Classic Telegram Android Blue/Dark Bar + Tabs      */}
+      {/* ===================================================================== */}
+      <div className="md:hidden bg-[#517DA2] text-white dark:bg-[#17212B] dark:text-[#F5F5F5] shrink-0 shadow-[0_1px_3px_rgba(0,0,0,0.18)] pt-safe">
+        <div className="h-14 px-2 flex items-center justify-between gap-2">
+          {mobileSearchOpen ? (
+            <div className="flex-1 flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileSearchOpen(false);
+                  setSearchQuery('');
+                }}
+                className="p-2 rounded-full active:bg-white/15 cursor-pointer"
+                aria-label="Close search"
+              >
+                <ArrowLeft className="w-5 h-5" />
+              </button>
+              <input
+                ref={mobileSearchRef}
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search @username or chats..."
+                className="flex-1 bg-transparent text-[16px] py-1.5 placeholder:text-white/65 focus:outline-none"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="p-2 opacity-80 active:opacity-100 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          ) : (
+            <>
+              <div className="flex items-center gap-3 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setDrawerOpen(true)}
+                  aria-label="Open menu"
+                  className="p-2.5 rounded-full active:bg-white/15 transition cursor-pointer shrink-0"
+                >
+                  <Menu className="w-5 h-5" />
+                </button>
+                <span className="text-[20px] font-semibold tracking-tight leading-tight truncate">
+                  OutPostChat
+                </span>
+              </div>
+
+              <div className="flex items-center gap-0.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+                  aria-label="Toggle theme"
+                  className="p-2.5 rounded-full active:bg-white/15 transition cursor-pointer"
+                >
+                  {theme === 'dark' ? (
+                    <Sun className="w-[19px] h-[19px]" />
+                  ) : (
+                    <Moon className="w-[19px] h-[19px]" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={openSearchMode}
+                  aria-label="Search users"
+                  className="p-2.5 rounded-full active:bg-white/15 transition cursor-pointer"
+                >
+                  <Search className="w-5 h-5" />
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* Telegram Android Integrated Folder Tabs inside Header */}
+        {!mobileSearchOpen && (
+          <div className="px-3 flex items-center gap-5 border-t border-white/10 dark:border-[var(--tg-border)]">
             {([
               { id: 'all', label: 'All' },
               { id: 'unread', label: 'Unread' },
@@ -295,34 +474,44 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   key={tab.id}
                   type="button"
                   onClick={() => setFolderTab(tab.id)}
-                  className={`relative py-2.5 text-[13px] font-semibold transition cursor-pointer flex items-center gap-1.5 ${
-                    active ? 'text-[var(--tg-accent)]' : 'text-[var(--tg-muted)] hover:text-[var(--tg-text)]'
+                  className={`relative py-2.5 text-[13.5px] font-semibold transition cursor-pointer flex items-center gap-1.5 ${
+                    active
+                      ? 'text-white dark:text-[#64B5F6]'
+                      : 'text-white/70 dark:text-[var(--tg-muted)]'
                   }`}
                 >
                   <span>{tab.label}</span>
                   {tab.id === 'unread' && totalUnread > 0 && (
-                    <span className="px-1.5 min-w-[18px] h-[18px] rounded-full bg-[var(--tg-accent)] text-white text-[10px] font-bold flex items-center justify-center">
+                    <span
+                      className={`px-1.5 min-w-[18px] h-[18px] rounded-full text-[10px] font-bold flex items-center justify-center tabular-nums ${
+                        active
+                          ? 'bg-white text-[#517DA2] dark:bg-[#4EA4F6] dark:text-white'
+                          : 'bg-white/25 text-white dark:bg-[var(--tg-surface)] dark:text-[var(--tg-muted)]'
+                      }`}
+                    >
                       {totalUnread}
                     </span>
                   )}
                   {active && (
                     <motion.div
-                      layoutId="tgFolderUnderline"
-                      className="absolute bottom-0 left-0 right-0 h-[3px] rounded-t-full bg-[var(--tg-accent)]"
+                      layoutId="tgMobileFolderLine"
+                      transition={{ type: 'spring', stiffness: 450, damping: 34 }}
+                      className="absolute bottom-0 left-0 right-0 h-[3px] rounded-t-full bg-white dark:bg-[#4EA4F6]"
                     />
                   )}
                 </button>
               );
             })}
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
-      {showPushPrompt && !searchOpen && (
-        <div className="mx-3 mt-2.5 px-3 py-2 rounded-2xl bg-sky-500/10 border border-sky-500/25 flex items-center justify-between gap-2 shrink-0">
+      {/* Push Notification Opt-in Strip */}
+      {showPushPrompt && !isSearching && (
+        <div className="mx-2.5 mt-2 px-3 py-2 rounded-xl bg-[var(--tg-accent)]/10 border border-[var(--tg-accent)]/25 flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
-            <Bell className="w-4 h-4 text-sky-400 shrink-0" />
-            <span className="text-[11px] text-sky-200 leading-tight">
+            <Bell className="w-4 h-4 text-[var(--tg-accent)] shrink-0" />
+            <span className="text-[11.5px] text-[var(--tg-text)] leading-tight">
               Enable call & message alerts when closed
             </span>
           </div>
@@ -330,14 +519,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <button
               type="button"
               onClick={handleEnablePush}
-              className="px-2.5 py-1 rounded-lg bg-[var(--tg-accent)] text-white text-[10px] font-semibold cursor-pointer"
+              className="px-2.5 py-1 rounded-lg bg-[var(--tg-accent)] text-white text-[11px] font-semibold cursor-pointer"
             >
               Enable
             </button>
             <button
               type="button"
               onClick={() => setPushDismissed(true)}
-              className="p-1 text-[var(--tg-muted)] hover:text-white cursor-pointer"
+              className="p-1 text-[var(--tg-muted)] hover:text-[var(--tg-text)] cursor-pointer"
               aria-label="Dismiss"
             >
               <X className="w-3.5 h-3.5" />
@@ -346,19 +535,59 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       )}
 
-      {/* Search Directory Results */}
-      {searchOpen ? (
+      {/* ===================================================================== */}
+      {/* SEARCH RESULTS VIEW (Local Chats + Global @username Directory)        */}
+      {/* ===================================================================== */}
+      {isSearching ? (
         <div className="flex-1 overflow-y-auto tg-scroll pb-20">
-          <div className="px-4 py-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--tg-muted)]">
+          {matchingLocalConvs.length > 0 && (
+            <div>
+              <div className="px-4 py-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--tg-muted)] bg-[var(--tg-surface)]/50">
+                Your Chats
+              </div>
+              {matchingLocalConvs.map((conv) => (
+                <div
+                  key={conv.id}
+                  onClick={() => {
+                    setSearchQuery('');
+                    setMobileSearchOpen(false);
+                    setActiveView('chat');
+                    onSelectConversation(conv.id);
+                  }}
+                  className="flex items-center gap-3 px-3.5 py-2.5 hover:bg-[var(--tg-surface-hover)] cursor-pointer transition"
+                >
+                  <Avatar
+                    username={conv.peer.username}
+                    displayName={conv.peer.displayName}
+                    avatarUrl={conv.peer.avatarUrl}
+                    size="md"
+                    online={conv.isBot ? false : Boolean(onlineUserIds[conv.peer.id])}
+                  />
+                  <div className="flex-1 min-w-0">
+                    <div className="text-[15px] font-semibold truncate flex items-center gap-1">
+                      <span className="truncate">{conv.peer.displayName}</span>
+                      <VerifiedBadge user={conv.peer} />
+                    </div>
+                    <div className="text-xs text-[var(--tg-muted)] truncate">
+                      @{conv.peer.username}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="px-4 py-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--tg-muted)] bg-[var(--tg-surface)]/50">
             {searchQuery.trim()
               ? searching
-                ? 'Searching encrypted directory...'
-                : 'Global Users'
+                ? 'Searching global directory...'
+                : 'Global Search'
               : 'Type any @username to message or call'}
           </div>
+
           {searchQuery.trim() && searchResults.length === 0 && !searching ? (
-            <div className="text-xs text-[var(--tg-muted)] text-center py-12">
-              No matching @username found
+            <div className="text-xs text-[var(--tg-muted)] text-center py-12 px-4">
+              No matching <span className="text-[var(--tg-accent)]">@username</span> found
             </div>
           ) : (
             searchResults.map((u) => (
@@ -388,7 +617,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     void startChatWith(u, true);
                   }}
                   title={`Call @${u.username}`}
-                  className="p-2.5 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 transition cursor-pointer"
+                  className="p-2.5 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-500 dark:text-emerald-400 transition cursor-pointer"
                 >
                   <Phone className="w-4 h-4" />
                 </button>
@@ -397,8 +626,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
         </div>
       ) : (
-        /* Authentic Telegram Chat List Rows */
-        <div className="flex-1 overflow-y-auto tg-scroll pb-20">
+        /* =================================================================== */
+        /* CHAT LIST ROWS (Distinct Desktop rounded steel-blue vs Mobile full) */
+        /* =================================================================== */
+        <div className="flex-1 overflow-y-auto tg-scroll py-1 pb-24">
           {sortedConversations.length === 0 ? (
             <div className="flex flex-col items-center justify-center text-center px-6 py-20">
               <img
@@ -406,10 +637,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 alt="OutPostChat"
                 className="w-16 h-16 rounded-2xl opacity-90 mb-4 shadow-lg"
               />
-              <p className="text-base font-semibold">No chats here yet</p>
+              <p className="text-[15px] font-semibold">No chats here yet</p>
               <p className="text-xs text-[var(--tg-muted)] mt-1 max-w-[230px] leading-relaxed">
-                Tap the pencil button below to search any{' '}
-                <span className="text-[var(--tg-accent)] font-medium">@username</span> and start an encrypted chat or voice call.
+                Search any <span className="text-[var(--tg-accent)] font-medium">@username</span> or tap the pencil button to start an encrypted chat.
               </p>
             </div>
           ) : (
@@ -418,10 +648,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
               const isOnline = Boolean(onlineUserIds[conv.peer.id]);
               const isTyping = Boolean(typingByConv[conv.id]);
               const isRecording = Boolean(recordingByConv[conv.id]);
-              const isPinned = Boolean(pinnedConvIds[conv.id]);
+              const isPinned = Boolean(pinnedConvIds[conv.id] || conv.isPinned);
               const isMuted = Boolean(mutedConvIds[conv.id]);
               const lm = conv.lastMessage;
               const isOwnLast = lm?.senderId === user?.id;
+              const preview = previewMeta(conv);
 
               return (
                 <div
@@ -430,9 +661,34 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     setActiveView('chat');
                     onSelectConversation(conv.id);
                   }}
-                  className={`group relative flex items-center gap-3 px-3 py-2.5 md:mx-2 md:my-0.5 md:rounded-2xl cursor-pointer transition-colors ${
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setContextMenu({
+                      conv,
+                      x: Math.min(e.clientX, window.innerWidth - 210),
+                      y: Math.min(e.clientY, window.innerHeight - 200),
+                    });
+                  }}
+                  onTouchStart={() => {
+                    longPressTimerRef.current = window.setTimeout(() => {
+                      setMobileSheetConv(conv);
+                    }, 480);
+                  }}
+                  onTouchEnd={() => {
+                    if (longPressTimerRef.current) {
+                      window.clearTimeout(longPressTimerRef.current);
+                      longPressTimerRef.current = null;
+                    }
+                  }}
+                  onTouchMove={() => {
+                    if (longPressTimerRef.current) {
+                      window.clearTimeout(longPressTimerRef.current);
+                      longPressTimerRef.current = null;
+                    }
+                  }}
+                  className={`group relative flex items-center gap-3 px-3.5 py-2.5 md:mx-2 md:my-0.5 md:px-2.5 md:py-2 md:rounded-[12px] cursor-pointer transition-colors duration-150 ${
                     isSelected
-                      ? 'bg-[var(--tg-accent)] text-white md:shadow-[0_4px_14px_rgba(51,144,236,0.28)]'
+                      ? 'md:bg-[var(--tg-active-row)] md:text-[var(--tg-active-row-text)] bg-[var(--tg-surface)]'
                       : 'hover:bg-[var(--tg-surface-hover)] active:bg-[var(--tg-surface)]'
                   }`}
                 >
@@ -441,7 +697,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     displayName={conv.peer.displayName}
                     avatarUrl={conv.peer.avatarUrl}
                     size="md"
-                    online={conv.isBot ? undefined : isOnline}
+                    online={conv.isBot ? false : isOnline}
+                    ringClass={
+                      isSelected
+                        ? 'md:ring-[var(--tg-active-row)] ring-[var(--tg-surface)]'
+                        : 'ring-[var(--tg-sidebar)]'
+                    }
                   />
 
                   <div className="flex-1 min-w-0 py-0.5">
@@ -453,14 +714,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         ) : (
                           <Lock
                             className={`w-3 h-3 shrink-0 ${
-                              isSelected ? 'text-white/80' : 'text-emerald-400/90'
+                              isSelected
+                                ? 'md:text-white/80 text-emerald-500 dark:text-emerald-400'
+                                : 'text-emerald-500 dark:text-emerald-400/90'
                             }`}
                           />
                         )}
                         {isMuted && (
                           <BellOff
-                            className={`w-3 h-3 shrink-0 ${
-                              isSelected ? 'text-white/75' : 'text-[var(--tg-muted)]'
+                            className={`w-3.5 h-3.5 shrink-0 ${
+                              isSelected ? 'md:text-white/75 text-[var(--tg-muted)]' : 'text-[var(--tg-muted)]'
                             }`}
                           />
                         )}
@@ -468,8 +731,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
                       <div className="flex items-center gap-1 shrink-0">
                         {isOwnLast && lm && (
-                          <span className={isSelected ? 'text-white/90' : 'text-[var(--tg-accent)]'}>
-                            {lm.status === 'read' ? (
+                          <span
+                            className={
+                              isSelected
+                                ? 'md:text-white/90 text-[var(--tg-tick-read)]'
+                                : lm.status === 'read'
+                                ? 'text-[var(--tg-tick-read)]'
+                                : 'text-[var(--tg-muted)]'
+                            }
+                          >
+                            {lm.status === 'read' || lm.status === 'delivered' ? (
                               <CheckCheck className="w-3.5 h-3.5" />
                             ) : (
                               <Check className="w-3.5 h-3.5" />
@@ -477,8 +748,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           </span>
                         )}
                         <span
-                          className={`text-[11px] tabular-nums ${
-                            isSelected ? 'text-white/85' : 'text-[var(--tg-muted)]'
+                          className={`text-[11.5px] tabular-nums ${
+                            isSelected
+                              ? 'md:text-white/85 text-[var(--tg-muted)]'
+                              : 'text-[var(--tg-muted)]'
                           }`}
                         >
                           {formatListTime(conv.lastMessageAt)}
@@ -487,43 +760,69 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     </div>
 
                     <div className="flex items-center justify-between gap-2 mt-0.5">
-                      <span
-                        className={`text-[13px] truncate ${
+                      <div
+                        className={`text-[13.5px] truncate flex items-center gap-1 min-w-0 ${
                           isRecording || isTyping
                             ? isSelected
-                              ? 'text-white font-medium'
+                              ? 'md:text-white text-[var(--tg-accent)] font-medium'
                               : 'text-[var(--tg-accent)] font-medium'
                             : isSelected
-                            ? 'text-white/90'
+                            ? 'md:text-white/90 text-[var(--tg-muted)]'
                             : 'text-[var(--tg-muted)]'
                         }`}
                       >
-                        {isRecording
-                          ? 'recording voice message...'
-                          : isTyping
-                          ? 'typing...'
-                          : previewText(conv)}
-                      </span>
+                        {isRecording ? (
+                          <span className="truncate">recording voice message...</span>
+                        ) : isTyping ? (
+                          <span className="inline-flex items-center gap-1">
+                            <span>typing</span>
+                            <span className="inline-flex items-center gap-0.5 pt-1">
+                              <span className="w-1 h-1 rounded-full bg-current tg-dot-1" />
+                              <span className="w-1 h-1 rounded-full bg-current tg-dot-2" />
+                              <span className="w-1 h-1 rounded-full bg-current tg-dot-3" />
+                            </span>
+                          </span>
+                        ) : (
+                          <>
+                            {preview.icon === 'photo' && <ImageIcon className="w-3.5 h-3.5 shrink-0 opacity-80" />}
+                            {preview.icon === 'video' && <Video className="w-3.5 h-3.5 shrink-0 opacity-80" />}
+                            {preview.icon === 'voice' && <Mic className="w-3.5 h-3.5 shrink-0 opacity-80" />}
+                            {preview.icon === 'file' && <FileText className="w-3.5 h-3.5 shrink-0 opacity-80" />}
+                            {preview.icon === 'sticker' && <Sparkles className="w-3.5 h-3.5 shrink-0 opacity-80" />}
+                            {preview.tag && (
+                              <span
+                                className={`font-medium shrink-0 ${
+                                  isSelected
+                                    ? 'md:text-white text-[var(--tg-accent)]'
+                                    : 'text-[var(--tg-accent)]'
+                                }`}
+                              >
+                                {preview.tag}
+                                {preview.text ? ':' : ''}
+                              </span>
+                            )}
+                            <span className="truncate">{preview.text}</span>
+                          </>
+                        )}
+                      </div>
 
                       <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            togglePinConversation(conv.id);
-                          }}
-                          title={isPinned ? 'Unpin chat' : 'Pin chat'}
-                          className={`p-0.5 rounded opacity-0 group-hover:opacity-100 transition cursor-pointer ${
-                            isPinned ? 'opacity-100' : ''
-                          }`}
-                        >
-                          <Pin className={`w-3 h-3 ${isPinned ? 'fill-current' : ''}`} />
-                        </button>
+                        {isPinned && conv.unreadCount === 0 && (
+                          <Pin
+                            className={`w-3.5 h-3.5 rotate-45 ${
+                              isSelected
+                                ? 'md:text-white/75 text-[var(--tg-muted)]'
+                                : 'text-[var(--tg-muted)]/75'
+                            }`}
+                          />
+                        )}
                         {conv.unreadCount > 0 && (
                           <span
-                            className={`px-1.5 min-w-[20px] h-5 rounded-full text-[11px] font-bold flex items-center justify-center ${
+                            className={`px-1.5 min-w-[20px] h-5 rounded-full text-[11px] font-bold flex items-center justify-center tabular-nums ${
                               isSelected
-                                ? 'bg-white text-[var(--tg-accent)]'
+                                ? 'md:bg-white md:text-[var(--tg-active-row)] bg-[var(--tg-accent)] text-white'
+                                : isMuted
+                                ? 'bg-[var(--tg-unread-muted)] text-white'
                                 : 'bg-[var(--tg-accent)] text-white'
                             }`}
                           >
@@ -533,10 +832,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       </div>
                     </div>
                   </div>
-                  {/* Authentic Telegram Indented Hairline Divider */}
-                  {!isSelected && (
-                    <span className="md:hidden pointer-events-none absolute bottom-0 right-0 left-[68px] h-px bg-[var(--tg-border)]" />
-                  )}
+
+                  {/* Authentic Telegram Mobile Indented Hairline Divider */}
+                  <span className="md:hidden pointer-events-none absolute bottom-0 right-0 left-[74px] h-px bg-[var(--tg-border)]" />
                 </div>
               );
             })
@@ -544,18 +842,162 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       )}
 
-      {/* Telegram Floating Action Button (New Encrypted Chat) */}
-      {!searchOpen && (
-        <button
+      {/* Telegram Floating Action Button (Prominent on Mobile, Subtle on Desktop) */}
+      {!isSearching && (
+        <motion.button
+          whileTap={{ scale: 0.92 }}
+          whileHover={{ scale: 1.05 }}
           type="button"
           onClick={openSearchMode}
           aria-label="New encrypted message"
-          title="New encrypted chat or call"
-          className="absolute bottom-5 right-5 z-20 w-14 h-14 rounded-full bg-[var(--tg-accent)] hover:bg-[var(--tg-accent-hover)] active:scale-95 text-white shadow-[0_6px_22px_rgba(51,144,236,0.45)] flex items-center justify-center transition cursor-pointer"
+          title="New encrypted chat (Ctrl+K)"
+          className="absolute bottom-5 right-5 z-20 w-14 h-14 md:w-12 md:h-12 rounded-full bg-[var(--tg-accent)] hover:bg-[var(--tg-accent-hover)] text-white shadow-[0_6px_22px_rgba(51,144,236,0.42)] flex items-center justify-center transition-colors cursor-pointer"
         >
-          <Edit3 className="w-6 h-6" />
-        </button>
+          <Edit3 className="w-6 h-6 md:w-5 md:h-5" />
+        </motion.button>
       )}
+
+      {/* Desktop Right-Click Chat Row Context Menu */}
+      <AnimatePresence>
+        {contextMenu && (
+          <motion.div
+            initial={{ opacity: 0, scale: 0.94 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0, scale: 0.94 }}
+            transition={{ duration: 0.12 }}
+            style={{ top: contextMenu.y, left: contextMenu.x }}
+            onClick={(e) => e.stopPropagation()}
+            className="fixed z-50 w-48 rounded-xl bg-[var(--tg-sidebar)]/95 backdrop-blur-xl border border-[var(--tg-border)] shadow-[0_12px_36px_rgba(0,0,0,0.35)] p-1.5 text-[13px]"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                togglePinConversation(contextMenu.conv.id);
+                setContextMenu(null);
+              }}
+              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-[var(--tg-surface)] transition cursor-pointer"
+            >
+              {pinnedConvIds[contextMenu.conv.id] ? (
+                <>
+                  <PinOff className="w-4 h-4 text-[var(--tg-muted)]" /> Unpin Chat
+                </>
+              ) : (
+                <>
+                  <Pin className="w-4 h-4 text-[var(--tg-accent)]" /> Pin to Top
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                toggleMuteConversation(contextMenu.conv.id);
+                setContextMenu(null);
+              }}
+              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-[var(--tg-surface)] transition cursor-pointer"
+            >
+              {mutedConvIds[contextMenu.conv.id] ? (
+                <>
+                  <Bell className="w-4 h-4 text-emerald-400" /> Unmute
+                </>
+              ) : (
+                <>
+                  <BellOff className="w-4 h-4 text-[var(--tg-muted)]" /> Mute Alerts
+                </>
+              )}
+            </button>
+            {!contextMenu.conv.isBot && (
+              <button
+                type="button"
+                onClick={() => {
+                  onStartDirectCall(contextMenu.conv.id, contextMenu.conv.peer);
+                  setContextMenu(null);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-[var(--tg-surface)] transition cursor-pointer"
+              >
+                <Phone className="w-4 h-4 text-emerald-500" /> Voice Call
+              </button>
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Mobile Long-Press Action Sheet */}
+      <AnimatePresence>
+        {mobileSheetConv && (
+          <div
+            onClick={() => setMobileSheetConv(null)}
+            className="md:hidden fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px] flex items-end"
+          >
+            <motion.div
+              onClick={(e) => e.stopPropagation()}
+              initial={{ y: '100%' }}
+              animate={{ y: 0 }}
+              exit={{ y: '100%' }}
+              transition={{ type: 'spring', damping: 30, stiffness: 340 }}
+              className="w-full rounded-t-3xl bg-[var(--tg-sidebar)] border-t border-[var(--tg-border)] p-4 pb-safe shadow-2xl"
+            >
+              <div className="w-10 h-1 rounded-full bg-[var(--tg-muted)]/30 mx-auto mb-3" />
+              <div className="flex items-center gap-3 px-2 pb-3 mb-2 border-b border-[var(--tg-border)]">
+                <Avatar
+                  username={mobileSheetConv.peer.username}
+                  displayName={mobileSheetConv.peer.displayName}
+                  avatarUrl={mobileSheetConv.peer.avatarUrl}
+                  size="sm"
+                />
+                <div className="min-w-0">
+                  <div className="text-sm font-bold truncate">
+                    {mobileSheetConv.peer.displayName}
+                  </div>
+                  <div className="text-xs text-[var(--tg-muted)]">
+                    @{mobileSheetConv.peer.username}
+                  </div>
+                </div>
+              </div>
+              <div className="space-y-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    togglePinConversation(mobileSheetConv.id);
+                    setMobileSheetConv(null);
+                  }}
+                  className="w-full flex items-center gap-3 px-3 py-3 rounded-xl active:bg-[var(--tg-surface)] text-sm font-medium cursor-pointer"
+                >
+                  <Pin className="w-4 h-4 text-[var(--tg-accent)]" />
+                  {pinnedConvIds[mobileSheetConv.id] ? 'Unpin Chat' : 'Pin to Top'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    toggleMuteConversation(mobileSheetConv.id);
+                    setMobileSheetConv(null);
+                  }}
+                  className="w-full flex items-center gap-3 px-3 py-3 rounded-xl active:bg-[var(--tg-surface)] text-sm font-medium cursor-pointer"
+                >
+                  {mutedConvIds[mobileSheetConv.id] ? (
+                    <Bell className="w-4 h-4 text-emerald-400" />
+                  ) : (
+                    <BellOff className="w-4 h-4 text-amber-400" />
+                  )}
+                  {mutedConvIds[mobileSheetConv.id] ? 'Unmute Notifications' : 'Mute Notifications'}
+                </button>
+                {!mobileSheetConv.isBot && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onStartDirectCall(mobileSheetConv.id, mobileSheetConv.peer);
+                      setMobileSheetConv(null);
+                    }}
+                    className="w-full flex items-center gap-3 px-3 py-3 rounded-xl active:bg-[var(--tg-surface)] text-sm font-medium cursor-pointer"
+                  >
+                    <Phone className="w-4 h-4 text-emerald-500" />
+                    Start Encrypted Voice Call
+                  </button>
+                )}
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
 
       {/* Slide-out Telegram Hamburger Drawer */}
       <AnimatePresence>
@@ -565,6 +1007,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
+              transition={{ duration: 0.18 }}
               onClick={() => setDrawerOpen(false)}
               className="fixed inset-0 z-40 bg-black/50 backdrop-blur-[2px]"
             />
@@ -572,45 +1015,56 @@ export const Sidebar: React.FC<SidebarProps> = ({
               initial={{ x: '-100%' }}
               animate={{ x: 0 }}
               exit={{ x: '-100%' }}
-              transition={{ type: 'spring', damping: 28, stiffness: 300 }}
-              className="fixed top-0 left-0 bottom-0 z-50 w-72 bg-[var(--tg-sidebar)] border-r border-[var(--tg-border)] shadow-2xl flex flex-col"
+              transition={{ type: 'spring', damping: 30, stiffness: 320 }}
+              className="fixed top-0 left-0 bottom-0 z-50 w-[285px] bg-[var(--tg-sidebar)] border-r border-[var(--tg-border)] shadow-2xl flex flex-col"
             >
-              <div className="p-5 bg-gradient-to-br from-[#1C2C3E] to-[#111A24] text-white">
-                <div className="flex items-center justify-between mb-4">
-                  <Avatar
-                    username={user?.username ?? 'op'}
-                    displayName={user?.displayName ?? 'Operator'}
-                    avatarUrl={user?.avatarUrl}
-                    size="lg"
-                  />
+              {/* Telegram Drawer Header */}
+              <div className="px-5 pt-6 pb-4 bg-[#517DA2] dark:bg-gradient-to-br dark:from-[#1E2C3A] dark:to-[#15202B] text-white pt-safe">
+                <div className="flex items-start justify-between mb-4">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDrawerOpen(false);
+                      onOpenProfile();
+                    }}
+                    className="cursor-pointer rounded-full hover:opacity-90 transition"
+                  >
+                    <Avatar
+                      username={user?.username ?? 'op'}
+                      displayName={user?.displayName ?? 'Operator'}
+                      avatarUrl={user?.avatarUrl}
+                      size="lg"
+                    />
+                  </button>
                   <button
                     type="button"
                     onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-                    className="p-2 rounded-full bg-white/10 hover:bg-white/20 transition cursor-pointer"
-                    title="Toggle Theme"
+                    className="p-2 rounded-full bg-white/12 hover:bg-white/20 active:scale-90 transition cursor-pointer"
+                    title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Night Mode'}
                   >
                     {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
                   </button>
                 </div>
-                <div className="font-bold text-base truncate flex items-center gap-1.5">
+                <div className="font-semibold text-[16px] truncate flex items-center gap-1.5">
                   <span className="truncate">{user?.displayName}</span>
                   <VerifiedBadge user={user} inverted />
                 </div>
-                <div className="text-xs text-sky-300 flex items-center gap-1 mt-0.5">
+                <div className="text-[12.5px] text-white/80 dark:text-[#7FB5EC] flex items-center gap-1 mt-0.5">
                   <Lock className="w-3 h-3" />@{user?.username}
                 </div>
               </div>
 
-              <div className="flex-1 p-2.5 space-y-1 overflow-y-auto">
+              {/* Telegram Drawer Items */}
+              <div className="flex-1 py-2 px-2 space-y-0.5 overflow-y-auto tg-scroll">
                 <button
                   type="button"
                   onClick={() => {
                     setDrawerOpen(false);
                     onOpenProfile();
                   }}
-                  className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium hover:bg-[var(--tg-surface)] transition cursor-pointer"
+                  className="w-full flex items-center gap-3.5 px-3 py-2.5 rounded-xl text-[14px] font-medium hover:bg-[var(--tg-surface)] transition cursor-pointer"
                 >
-                  <span className="w-8 h-8 rounded-full bg-sky-500/15 text-sky-400 flex items-center justify-center shrink-0">
+                  <span className="w-7 h-7 rounded-lg bg-[#3390EC] text-white flex items-center justify-center shrink-0">
                     <User className="w-4 h-4" />
                   </span>
                   My Profile
@@ -620,33 +1074,55 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   type="button"
                   onClick={() => {
                     setDrawerOpen(false);
+                    openSearchMode();
+                  }}
+                  className="w-full flex items-center gap-3.5 px-3 py-2.5 rounded-xl text-[14px] font-medium hover:bg-[var(--tg-surface)] transition cursor-pointer"
+                >
+                  <span className="w-7 h-7 rounded-lg bg-[#4FAE4E] text-white flex items-center justify-center shrink-0">
+                    <Edit3 className="w-4 h-4" />
+                  </span>
+                  New Encrypted Chat
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDrawerOpen(false);
                     onOpenPrivacy();
                   }}
-                  className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium hover:bg-[var(--tg-surface)] transition cursor-pointer"
+                  className="w-full flex items-center gap-3.5 px-3 py-2.5 rounded-xl text-[14px] font-medium hover:bg-[var(--tg-surface)] transition cursor-pointer"
                 >
-                  <span className="w-8 h-8 rounded-full bg-emerald-500/15 text-emerald-400 flex items-center justify-center shrink-0">
+                  <span className="w-7 h-7 rounded-lg bg-[#F59E0B] text-white flex items-center justify-center shrink-0">
                     <Shield className="w-4 h-4" />
                   </span>
-                  Privacy, Shield & Wallpaper
+                  Privacy &amp; Wallpaper
                 </button>
 
                 <button
                   type="button"
                   onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-                  className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-medium hover:bg-[var(--tg-surface)] transition cursor-pointer"
+                  className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-[14px] font-medium hover:bg-[var(--tg-surface)] transition cursor-pointer"
                 >
-                  <span className="flex items-center gap-3">
-                    <span className="w-8 h-8 rounded-full bg-indigo-500/15 text-indigo-400 flex items-center justify-center shrink-0">
+                  <span className="flex items-center gap-3.5">
+                    <span className="w-7 h-7 rounded-lg bg-[#6366F1] text-white flex items-center justify-center shrink-0">
                       {theme === 'dark' ? (
                         <Moon className="w-4 h-4" />
                       ) : (
                         <Sun className="w-4 h-4" />
                       )}
                     </span>
-                    {theme === 'dark' ? 'Night Mode' : 'Light Mode'}
+                    Night Mode
                   </span>
-                  <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-[var(--tg-accent)]/15 text-[var(--tg-accent)]">
-                    {theme === 'dark' ? 'ON' : 'OFF'}
+                  <span
+                    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                      theme === 'dark' ? 'bg-[var(--tg-accent)]' : 'bg-slate-400/40'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                        theme === 'dark' ? 'translate-x-4.5' : 'translate-x-1'
+                      }`}
+                    />
                   </span>
                 </button>
 
@@ -658,9 +1134,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       setActiveView('admin');
                       window.history.pushState({}, '', '/admin');
                     }}
-                    className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 font-semibold transition cursor-pointer"
+                    className="w-full flex items-center gap-3.5 px-3 py-2.5 rounded-xl text-[14px] bg-amber-500/10 hover:bg-amber-500/20 text-amber-500 dark:text-amber-400 font-semibold transition cursor-pointer mt-1"
                   >
-                    <span className="w-8 h-8 rounded-full bg-amber-500/20 text-amber-400 flex items-center justify-center shrink-0">
+                    <span className="w-7 h-7 rounded-lg bg-amber-500 text-white flex items-center justify-center shrink-0">
                       <ShieldAlert className="w-4 h-4" />
                     </span>
                     Blaze Command Center
@@ -668,21 +1144,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 )}
               </div>
 
-              <div className="p-3 border-t border-[var(--tg-border)]">
+              <div className="p-3 border-t border-[var(--tg-border)] pb-safe">
                 <button
                   type="button"
                   onClick={handleLogout}
-                  className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm text-rose-400 hover:bg-rose-500/10 transition cursor-pointer"
+                  className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13.5px] font-medium text-rose-500 dark:text-rose-400 hover:bg-rose-500/10 transition cursor-pointer"
                 >
                   <LogOut className="w-4 h-4" />
-                  Lock Keys & Sign Out
+                  Lock Keys &amp; Sign Out
                 </button>
-                <div className="flex items-center justify-between px-3 pt-3 text-[11px] text-[var(--tg-muted)]">
-                  <span className="flex items-center gap-2">
+                <div className="flex items-center justify-between px-3 pt-2.5 text-[11px] text-[var(--tg-muted)]">
+                  <span className="flex items-center gap-1.5 font-medium">
                     <img src="/logo.png" alt="" className="w-4 h-4 rounded" />
-                    OutPostChat
+                    OutPostChat Web
                   </span>
-                  <span className="text-amber-400">36h Ephemeral</span>
+                  <span className="text-emerald-500 dark:text-emerald-400 font-medium">
+                    36h E2EE
+                  </span>
                 </div>
               </div>
             </motion.div>

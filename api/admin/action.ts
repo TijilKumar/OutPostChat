@@ -2,6 +2,10 @@ import crypto from 'node:crypto';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { z } from 'zod';
 import { computeServerSrpProofs } from '../../src/lib/srp';
+import {
+  banUserIpAndDevices,
+  clearAutoBannedUserIdentifiers,
+} from '../_lib/deviceGuard';
 import { sendPrivacySafePush } from '../_lib/push';
 import { checkRateLimit } from '../_lib/ratelimit';
 import { MAX_RETENTION_MS } from '../_lib/retention';
@@ -161,7 +165,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             .update({ revoked_at: now })
             .eq('user_id', targetUser.id)
             .is('revoked_at', null);
+          const banStats = await banUserIpAndDevices({
+            targetUserId: targetUser.id,
+            targetUsername,
+            reason: reason ?? 'Policy violation',
+            adminId: auth.user.id,
+          });
+          metadata.ipCount = banStats.ipCount;
+          metadata.deviceCount = banStats.deviceCount;
         }
+      } else {
+        await clearAutoBannedUserIdentifiers(targetUsername);
       }
       metadata.reason = reason;
     } else if (body.action === 'force_logout') {
@@ -258,6 +272,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         db.sessions.forEach((s) => {
           if (s.user_id === target.id && !s.revoked_at) s.revoked_at = now;
         });
+        const banStats = await banUserIpAndDevices({
+          targetUserId: target.id,
+          targetUsername,
+          reason: target.ban_reason ?? 'Policy violation',
+          adminId: auth.user.id,
+        });
+        metadata.ipCount = banStats.ipCount;
+        metadata.deviceCount = banStats.deviceCount;
+      } else {
+        await clearAutoBannedUserIdentifiers(targetUsername);
       }
     }
     metadata.reason = body.action === 'ban_user' ? body.reason ?? 'Policy violation' : null;

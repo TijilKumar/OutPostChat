@@ -12,6 +12,7 @@ import {
   Lock,
   Mic,
   MoreVertical,
+  PanelRight,
   Paperclip,
   Phone,
   Pin,
@@ -28,6 +29,7 @@ import {
   encryptMediaBytes,
   stripImageMetadata,
 } from '../lib/crypto';
+import { isPeerKeyVerifiedLocally } from '../lib/keyPinning';
 import { encryptForConversation } from '../lib/messageCrypto';
 import { QUICK_EMOJIS } from '../lib/stickers';
 import { useAppStore } from '../store/useAppStore';
@@ -40,10 +42,9 @@ import type {
   PublicUser,
 } from '../types';
 import { Avatar } from './Avatar';
-import { isPeerKeyVerifiedLocally } from '../lib/keyPinning';
 import { MessageBubble } from './MessageBubble';
 import { SafetyNumberModal } from './Modals';
-import { PeerProfileModal } from './PeerProfileModal';
+import { PeerInfoBody, PeerProfileModal } from './PeerProfileModal';
 import { VerifiedBadge } from './VerifiedBadge';
 
 interface TenorItem {
@@ -94,6 +95,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const keyChangesByPeerId = useAppStore((s) => s.keyChangesByPeerId);
   const verifiedPinsVersion = useAppStore((s) => s.verifiedPinsVersion);
   const wallpaper = useAppStore((s) => s.wallpaper);
+  const theme = useAppStore((s) => s.theme);
   const privacy = useAppStore((s) => s.privacy);
   const appendOrUpdateMessage = useAppStore((s) => s.appendOrUpdateMessage);
   const removeMessage = useAppStore((s) => s.removeMessage);
@@ -116,7 +118,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const [searchOpen, setSearchOpen] = useState(false);
   const [inChatQuery, setInChatQuery] = useState('');
   const [safetyModalOpen, setSafetyModalOpen] = useState(false);
-  const [peerInfoOpen, setPeerInfoOpen] = useState(false);
+  const [desktopInfoOpen, setDesktopInfoOpen] = useState(false);
+  const [mobileInfoOpen, setMobileInfoOpen] = useState(false);
   const [showScrollDown, setShowScrollDown] = useState(false);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [lightbox, setLightbox] = useState<{ url: string; title: string } | null>(null);
@@ -135,6 +138,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const docInputRef = useRef<HTMLInputElement | null>(null);
   const typingTimeoutRef = useRef<number | null>(null);
   const viewOnceScheduledRef = useRef<Set<string>>(new Set());
+  const edgeSwipeRef = useRef<{ x: number; y: number } | null>(null);
 
   const rawMessages = conversation ? messagesByConv[conversation.id] ?? [] : [];
   const pinnedMsgId = conversation ? pinnedMessageByConv[conversation.id] ?? null : null;
@@ -201,7 +205,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         .catch(() => {});
     }
 
-    // View-Once auto-burn for recipient messages
     for (const m of rawMessages) {
       if (
         m.senderId !== user.id &&
@@ -647,7 +650,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     const existing = conversations.find((c) => !c.isBot && c.peer.username === target);
     if (existing) {
       if (conversation?.id === existing.id) {
-        setPeerInfoOpen(true);
+        if (window.innerWidth >= 1024) {
+          setDesktopInfoOpen(true);
+        } else {
+          setMobileInfoOpen(true);
+        }
       } else {
         setActiveConversationId(existing.id);
       }
@@ -693,30 +700,34 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     }
   };
 
+  const isKeyVerifiedOutOfBand = useMemo(
+    () =>
+      Boolean(
+        user &&
+          conversation &&
+          !conversation.isBot &&
+          !keyChangesByPeerId[conversation.peer.id] &&
+          isPeerKeyVerifiedLocally(user.id, conversation.peer)
+      ),
+    [user, conversation, keyChangesByPeerId, verifiedPinsVersion]
+  );
+
   const wallpaperClass = `wallpaper-${wallpaper}`;
 
+  // Authentic Telegram Desktop Empty State (centered translucent pill over wallpaper)
   if (!conversation) {
     return (
       <div className={`h-full w-full flex flex-col items-center justify-center p-6 text-center ${wallpaperClass}`}>
-        <div className="px-7 py-6 rounded-3xl bg-[var(--tg-sidebar)]/88 backdrop-blur-md border border-[var(--tg-border)] shadow-[0_16px_48px_rgba(0,0,0,0.28)] max-w-sm">
-          <div className="relative inline-flex mb-4">
-            <img src="/logo.png" alt="OutPostChat" className="w-16 h-16 rounded-2xl shadow-lg" />
-            <span className="absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-emerald-500 text-white flex items-center justify-center border-2 border-[var(--tg-sidebar)] shadow">
-              <Lock className="w-3 h-3" />
-            </span>
-          </div>
-          <h2 className="text-[17px] font-bold tracking-tight">OutPostChat Relay</h2>
-          <p className="text-xs text-[var(--tg-muted)] mt-1.5 leading-relaxed">
-            Select a chat on the left or press{' '}
-            <kbd className="px-1.5 py-0.5 rounded bg-[var(--tg-surface)] border border-[var(--tg-border)] text-[10px] font-mono">
-              Ctrl+K
-            </kbd>{' '}
-            to message or call any <span className="text-[var(--tg-accent)] font-medium">@username</span>.
-          </p>
-          <div className="mt-4 inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[var(--tg-accent)]/12 text-[var(--tg-accent)] text-[11px] font-semibold">
-            <ShieldCheck className="w-3.5 h-3.5" />
-            End-to-End Encrypted • 36h Auto-Wipe
-          </div>
+        <motion.div
+          initial={{ opacity: 0, scale: 0.96 }}
+          animate={{ opacity: 1, scale: 1 }}
+          className="px-5 py-2 rounded-full bg-black/28 dark:bg-[#17212B]/80 backdrop-blur-md text-white text-[13.5px] font-medium shadow-md"
+        >
+          Select a chat to start messaging
+        </motion.div>
+        <div className="mt-3 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-black/20 dark:bg-black/30 backdrop-blur-sm text-white/85 text-[11px]">
+          <Lock className="w-3 h-3" />
+          Zero-Knowledge E2EE • Press Ctrl+K to find @username
         </div>
       </div>
     );
@@ -725,796 +736,948 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const isPeerOnline = Boolean(onlineUserIds[conversation.peer.id]);
   const isPeerTyping = Boolean(typingByConv[conversation.id]);
   const isPeerRecording = Boolean(recordingByConv[conversation.id]);
-  const isKeyVerifiedOutOfBand = useMemo(
-    () =>
-      Boolean(
-        user &&
-          !conversation.isBot &&
-          !keyChangesByPeerId[conversation.peer.id] &&
-          isPeerKeyVerifiedLocally(user.id, conversation.peer)
-      ),
-    [user, conversation.isBot, conversation.peer, keyChangesByPeerId, verifiedPinsVersion]
+
+  const handleOpenProfile = () => {
+    if (window.innerWidth >= 1024) {
+      setDesktopInfoOpen((v) => !v);
+    } else {
+      setMobileInfoOpen(true);
+    }
+  };
+
+  const statusNode = (isMobileHeader: boolean) => {
+    if (conversation.isBot) {
+      return <span>bot</span>;
+    }
+    if (isPeerRecording) {
+      return (
+        <span className={isMobileHeader ? 'text-rose-200 font-medium' : 'text-rose-500 dark:text-rose-400 font-medium'}>
+          recording audio...
+        </span>
+      );
+    }
+    if (isPeerTyping) {
+      return (
+        <span
+          className={`inline-flex items-center gap-1 font-medium ${
+            isMobileHeader ? 'text-sky-100 dark:text-[var(--tg-accent)]' : 'text-[var(--tg-accent)]'
+          }`}
+        >
+          <span>typing</span>
+          <span className="inline-flex items-center gap-0.5 pt-1">
+            <span className="w-1 h-1 rounded-full bg-current tg-dot-1" />
+            <span className="w-1 h-1 rounded-full bg-current tg-dot-2" />
+            <span className="w-1 h-1 rounded-full bg-current tg-dot-3" />
+          </span>
+        </span>
+      );
+    }
+    if (isPeerOnline) {
+      return (
+        <span className={isMobileHeader ? 'text-sky-100 dark:text-[var(--tg-accent)]' : 'text-[var(--tg-accent)]'}>
+          online
+        </span>
+      );
+    }
+    return <span>@{conversation.peer.username}</span>;
+  };
+
+  const emojiDrawerContent = (
+    <>
+      <div className="flex items-center justify-between px-3 py-2 border-b border-[var(--tg-border)]">
+        <div className="flex gap-1">
+          {(['emoji', 'stickers', 'gifs'] as const).map((tab) => (
+            <button
+              key={tab}
+              type="button"
+              onClick={() => setDrawerTab(tab)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold capitalize cursor-pointer transition ${
+                drawerTab === tab
+                  ? 'bg-[var(--tg-accent)] text-white'
+                  : 'text-[var(--tg-muted)] hover:bg-[var(--tg-surface)]'
+              }`}
+            >
+              {tab === 'gifs' ? 'GIFs' : tab === 'stickers' ? 'Stickers' : 'Emoji'}
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          onClick={() => setDrawerTab(null)}
+          className="p-1.5 rounded-full hover:bg-[var(--tg-surface)] cursor-pointer"
+        >
+          <X className="w-4 h-4 text-[var(--tg-muted)]" />
+        </button>
+      </div>
+
+      {(drawerTab === 'gifs' || drawerTab === 'stickers') && (
+        <div className="px-3 pt-2.5">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-[var(--tg-muted)] absolute left-3 top-2.5" />
+            <input
+              type="text"
+              value={tenorQuery}
+              onChange={(e) => setTenorQuery(e.target.value)}
+              placeholder={`Search ${drawerTab === 'gifs' ? 'GIFs' : 'Stickers'}...`}
+              className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-[var(--tg-surface)] text-xs focus:outline-none"
+            />
+          </div>
+        </div>
+      )}
+
+      <div className="p-3 h-56 overflow-y-auto tg-scroll">
+        {drawerTab === 'emoji' && (
+          <div className="grid grid-cols-8 gap-1">
+            {QUICK_EMOJIS.map((em) => (
+              <button
+                key={em}
+                type="button"
+                onClick={() => setText((t) => t + em)}
+                className="text-2xl py-1.5 rounded-xl hover:bg-[var(--tg-surface)] active:scale-90 transition cursor-pointer"
+              >
+                {em}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {drawerTab === 'stickers' &&
+          (tenorLoading ? (
+            <div className="text-[11px] text-center text-[var(--tg-muted)] py-12">
+              Loading stickers...
+            </div>
+          ) : tenorItems.length > 0 ? (
+            <div className="grid grid-cols-4 gap-2">
+              {tenorItems.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setDrawerTab(null);
+                    void sendEncryptedPayload({
+                      kind: 'sticker',
+                      stickerUrl: item.mediaUrl,
+                      sentAt: Date.now(),
+                    });
+                  }}
+                  className="p-1.5 rounded-xl hover:bg-[var(--tg-surface)] transition flex items-center justify-center cursor-pointer"
+                >
+                  <img
+                    src={item.previewUrl}
+                    alt={item.title}
+                    className="w-16 h-16 object-contain"
+                  />
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="text-[11px] text-center text-[var(--tg-muted)] py-12">
+              No stickers found{tenorQuery.trim() ? ` for "${tenorQuery.trim()}"` : ''}.
+            </div>
+          ))}
+
+        {drawerTab === 'gifs' &&
+          (tenorLoading ? (
+            <div className="text-[11px] text-center text-[var(--tg-muted)] py-12">
+              Loading GIFs...
+            </div>
+          ) : tenorItems.length > 0 ? (
+            <div className="grid grid-cols-3 gap-2">
+              {tenorItems.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setDrawerTab(null);
+                    void sendEncryptedPayload({
+                      kind: 'gif',
+                      gifUrl: item.mediaUrl,
+                      gifTitle: item.title,
+                      sentAt: Date.now(),
+                    });
+                  }}
+                  className="h-24 rounded-xl overflow-hidden bg-black/20 hover:ring-2 hover:ring-[var(--tg-accent)] transition cursor-pointer"
+                >
+                  <img
+                    src={item.previewUrl}
+                    alt={item.title}
+                    className={`w-full h-full ${
+                      item.id.startsWith('noto-') ? 'object-contain p-2' : 'object-cover'
+                    }`}
+                  />
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="text-[11px] text-center text-[var(--tg-muted)] py-12">
+              No GIFs found{tenorQuery.trim() ? ` for "${tenorQuery.trim()}"` : ''}.
+            </div>
+          ))}
+      </div>
+    </>
   );
 
   return (
-    <div className={`relative h-full w-full flex flex-col overflow-hidden no-select-chat ${wallpaperClass}`}>
-      {privacy.showWatermark && user && (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 z-10 overflow-hidden opacity-[0.045] select-none grid grid-cols-3 gap-12 -rotate-12 scale-125"
-        >
-          {Array.from({ length: 12 }).map((_, i) => (
-            <div key={i} className="text-xs font-mono font-bold whitespace-nowrap flex items-center justify-center">
-              @{user.username} • {new Date().toISOString().slice(0, 16)}
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* Authentic Telegram Sticky Chat Header */}
-      <header className="relative z-20 h-14 px-2.5 sm:px-4 bg-[#517DA2] text-white dark:bg-[#17212B] dark:text-[#F5F5F5] border-b border-[var(--tg-border)] flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
-          <button
-            type="button"
-            onClick={onBackMobile}
-            className="md:hidden p-2 -ml-1 rounded-full hover:bg-white/10 cursor-pointer shrink-0"
-            aria-label="Back to chats"
+    <div className="h-full w-full flex overflow-hidden">
+      {/* Main Chat Column */}
+      <div
+        onTouchStart={(e) => {
+          const t = e.touches[0];
+          if (t.clientX < 28) {
+            edgeSwipeRef.current = { x: t.clientX, y: t.clientY };
+          }
+        }}
+        onTouchEnd={(e) => {
+          if (!edgeSwipeRef.current) return;
+          const t = e.changedTouches[0];
+          const dx = t.clientX - edgeSwipeRef.current.x;
+          const dy = Math.abs(t.clientY - edgeSwipeRef.current.y);
+          edgeSwipeRef.current = null;
+          if (dx > 65 && dx > dy * 1.4) {
+            onBackMobile();
+          }
+        }}
+        className={`relative flex-1 min-w-0 h-full flex flex-col overflow-hidden no-select-chat ${wallpaperClass}`}
+      >
+        {privacy.showWatermark && user && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 z-10 overflow-hidden opacity-[0.045] select-none grid grid-cols-3 gap-12 -rotate-12 scale-125"
           >
-            <ArrowLeft className="w-5 h-5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setPeerInfoOpen(true)}
-            className="flex items-center gap-2.5 min-w-0 text-left hover:opacity-90 transition cursor-pointer"
-          >
-            <Avatar
-              username={conversation.peer.username}
-              displayName={conversation.peer.displayName}
-              avatarUrl={conversation.peer.avatarUrl}
-              size="sm"
-              online={conversation.isBot ? undefined : isPeerOnline}
-            />
-
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <span className="text-[16px] font-semibold truncate">
-                  {conversation.peer.displayName}
-                </span>
-                <VerifiedBadge user={conversation.peer} />
-                {!conversation.isBot && (
-                  <span
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setSafetyModalOpen(true);
-                    }}
-                    title={
-                      isKeyVerifiedOutOfBand
-                        ? 'Keys verified out-of-band'
-                        : 'Unverified first contact — tap to verify Safety Number'
-                    }
-                    className={`${
-                      keyChangesByPeerId[conversation.peer.id]
-                        ? 'text-rose-400'
-                        : isKeyVerifiedOutOfBand
-                        ? 'text-emerald-300 dark:text-emerald-400'
-                        : 'text-amber-300'
-                    } hover:opacity-80 cursor-pointer shrink-0`}
-                  >
-                    {isKeyVerifiedOutOfBand ? (
-                      <ShieldCheck className="w-4 h-4" />
-                    ) : (
-                      <ShieldAlert className="w-4 h-4" />
-                    )}
-                  </span>
-                )}
-              </div>
-              <div className="text-[12px] text-white/75 dark:text-[var(--tg-muted)] truncate leading-tight">
-                {conversation.isBot ? (
-                  <span>official bot • service notifications</span>
-                ) : isPeerRecording ? (
-                  <span className="text-rose-300 dark:text-rose-400 font-medium">recording audio...</span>
-                ) : isPeerTyping ? (
-                  <span className="text-sky-200 dark:text-[var(--tg-accent)] font-medium">typing...</span>
-                ) : isPeerOnline ? (
-                  <span className="text-sky-200 dark:text-[var(--tg-accent)]">online</span>
-                ) : (
-                  `@${conversation.peer.username}`
-                )}
-                {conversation.disappearingSeconds > 0 && !conversation.isBot && (
-                  <span className="ml-2 text-amber-300 inline-flex items-center gap-0.5">
-                    <Clock className="w-2.5 h-2.5" />
-                    {conversation.disappearingSeconds >= 3600
-                      ? `${conversation.disappearingSeconds / 3600}h`
-                      : `${conversation.disappearingSeconds}s`}
-                  </span>
-                )}
-              </div>
-            </div>
-          </button>
-        </div>
-
-        <div className="flex items-center gap-0.5 relative shrink-0">
-          {!conversation.isBot && (
-            <button
-              type="button"
-              onClick={() => onStartCall(conversation.id, conversation.peer)}
-              title="Voice Call"
-              className="p-2.5 rounded-full hover:bg-white/10 transition cursor-pointer"
-            >
-              <Phone className="w-[18px] h-[18px]" />
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setSearchOpen((v) => !v)}
-            title="Search in chat"
-            className={`${
-              conversation.isBot ? 'inline-flex' : 'hidden sm:inline-flex'
-            } p-2.5 rounded-full hover:bg-white/10 transition cursor-pointer`}
-          >
-            <Search className="w-[18px] h-[18px]" />
-          </button>
-
-          {!conversation.isBot && (
-            <button
-              type="button"
-              onClick={() => setOptionsOpen((v) => !v)}
-              title="Chat options"
-              className="p-2.5 rounded-full hover:bg-white/10 transition cursor-pointer"
-            >
-              <MoreVertical className="w-[18px] h-[18px]" />
-            </button>
-          )}
-
-          {optionsOpen && (
-            <div
-              onMouseLeave={() => setOptionsOpen(false)}
-              className="absolute right-0 top-12 w-56 rounded-2xl bg-[var(--tg-sidebar)] border border-[var(--tg-border)] shadow-2xl p-2 z-30"
-            >
-              <button
-                type="button"
-                onClick={() => {
-                  setOptionsOpen(false);
-                  setSearchOpen((v) => !v);
-                }}
-                className="sm:hidden w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs hover:bg-[var(--tg-surface)] cursor-pointer"
+            {Array.from({ length: 12 }).map((_, i) => (
+              <div
+                key={i}
+                className="text-xs font-mono font-bold whitespace-nowrap flex items-center justify-center"
               >
-                <Search className="w-3.5 h-3.5" /> Search Messages
-              </button>
-              <div className="px-2.5 py-1.5 text-[11px] font-semibold text-[var(--tg-muted)]">
-                Disappearing Timer (max 36h)
+                @{user.username} • {new Date().toISOString().slice(0, 16)}
               </div>
-              {[
-                { sec: 0, label: 'Default (36h Auto-Wipe)' },
-                { sec: 30, label: '30 seconds' },
-                { sec: 300, label: '5 minutes' },
-                { sec: 3600, label: '1 hour' },
-                { sec: 86400, label: '24 hours' },
-              ].map((opt) => (
-                <button
-                  key={opt.sec}
-                  type="button"
-                  onClick={() => setDisappearingTimer(opt.sec)}
-                  className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs hover:bg-[var(--tg-surface)] cursor-pointer ${
-                    conversation.disappearingSeconds === opt.sec ? 'text-[var(--tg-accent)] font-semibold' : ''
-                  }`}
-                >
-                  <span>{opt.label}</span>
-                  {conversation.disappearingSeconds === opt.sec && <span>✓</span>}
-                </button>
-              ))}
-              <div className="my-1 border-t border-[var(--tg-border)]" />
-              <button
-                type="button"
-                onClick={() => {
-                  setOptionsOpen(false);
-                  setSafetyModalOpen(true);
-                }}
-                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs hover:bg-[var(--tg-surface)] cursor-pointer"
-              >
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                Verify Safety Number
-              </button>
-            </div>
-          )}
-        </div>
-      </header>
-
-      {/* Public Key Change Security Warning (TOFU Pinning Alert) */}
-      {!conversation.isBot && keyChangesByPeerId[conversation.peer.id] && (
-        <div className="relative z-20 px-3 sm:px-4 py-2.5 bg-rose-500/15 border-b border-rose-500/35 flex items-center justify-between gap-2.5 shrink-0">
-          <div className="flex items-center gap-2 min-w-0">
-            <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
-            <span className="text-[11.5px] text-rose-200 leading-snug truncate">
-              Security notice: <strong>@{conversation.peer.username}</strong>&apos;s encryption keys changed! Verify their Safety Number.
-            </span>
+            ))}
           </div>
-          <button
-            type="button"
-            onClick={() => setSafetyModalOpen(true)}
-            className="px-2.5 py-1 rounded-lg bg-rose-500 hover:bg-rose-400 text-white text-[11px] font-semibold shrink-0 cursor-pointer transition"
-          >
-            Verify Key
-          </button>
-        </div>
-      )}
+        )}
 
-      {/* First-Contact Out-of-Band Verification Notice (TOFU Mitigation) */}
-      {!conversation.isBot &&
-        !keyChangesByPeerId[conversation.peer.id] &&
-        !isKeyVerifiedOutOfBand && (
-          <div className="relative z-20 px-3 sm:px-4 py-1.5 bg-amber-500/10 border-b border-amber-500/25 flex items-center justify-between gap-2 shrink-0">
-            <span className="text-[11px] text-amber-200/90 truncate">
-              First-contact key unverified out-of-band. Compare Safety Number with{' '}
-              <strong>@{conversation.peer.username}</strong> to prevent server MITM.
-            </span>
+        {/* =================================================================== */}
+        {/* CHAT TOP BAR: Distinct Desktop Clean Surface vs Mobile Blue Header  */}
+        {/* =================================================================== */}
+        <header className="relative z-20 h-[56px] px-2.5 md:px-4 bg-[#517DA2] text-white md:bg-[var(--tg-header-desktop)] md:text-[var(--tg-text)] dark:bg-[#17212B] dark:text-[#F5F5F5] border-b border-black/10 md:border-[var(--tg-border)] flex items-center justify-between gap-2 shrink-0 pt-safe">
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={onBackMobile}
+              className="md:hidden p-2 -ml-1 rounded-full active:bg-white/15 cursor-pointer shrink-0"
+              aria-label="Back to chats"
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={handleOpenProfile}
+              className="flex items-center gap-2.5 min-w-0 text-left hover:opacity-90 transition cursor-pointer"
+            >
+              <Avatar
+                username={conversation.peer.username}
+                displayName={conversation.peer.displayName}
+                avatarUrl={conversation.peer.avatarUrl}
+                size="sm"
+                online={conversation.isBot ? false : isPeerOnline}
+                ringClass="ring-[#517DA2] md:ring-[var(--tg-header-desktop)] dark:ring-[#17212B]"
+              />
+
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[15.5px] font-semibold truncate leading-tight">
+                    {conversation.peer.displayName}
+                  </span>
+                  <span className="md:hidden inline-flex">
+                    <VerifiedBadge user={conversation.peer} inverted={theme === 'light'} />
+                  </span>
+                  <span className="hidden md:inline-flex">
+                    <VerifiedBadge user={conversation.peer} />
+                  </span>
+                  {!conversation.isBot && (
+                    <span
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSafetyModalOpen(true);
+                      }}
+                      title={
+                        isKeyVerifiedOutOfBand
+                          ? 'Keys verified out-of-band'
+                          : 'Unverified first contact — tap to verify Safety Number'
+                      }
+                      className={`${
+                        keyChangesByPeerId[conversation.peer.id]
+                          ? 'text-rose-400'
+                          : isKeyVerifiedOutOfBand
+                          ? 'text-emerald-200 md:text-emerald-500 dark:text-emerald-400'
+                          : 'text-amber-200 md:text-amber-500 dark:text-amber-300'
+                      } hover:opacity-80 cursor-pointer shrink-0`}
+                    >
+                      {isKeyVerifiedOutOfBand ? (
+                        <ShieldCheck className="w-4 h-4" />
+                      ) : (
+                        <ShieldAlert className="w-4 h-4" />
+                      )}
+                    </span>
+                  )}
+                </div>
+                <div className="text-[12px] text-white/80 md:text-[var(--tg-muted)] truncate leading-tight">
+                  <span className="md:hidden">{statusNode(true)}</span>
+                  <span className="hidden md:inline">{statusNode(false)}</span>
+                  {conversation.disappearingSeconds > 0 && !conversation.isBot && (
+                    <span className="ml-2 text-amber-200 md:text-amber-500 dark:text-amber-300 inline-flex items-center gap-0.5">
+                      <Clock className="w-2.5 h-2.5" />
+                      {conversation.disappearingSeconds >= 3600
+                        ? `${conversation.disappearingSeconds / 3600}h`
+                        : `${conversation.disappearingSeconds}s`}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-0.5 relative shrink-0 md:text-[var(--tg-muted)]">
+            {!conversation.isBot && (
+              <button
+                type="button"
+                onClick={() => onStartCall(conversation.id, conversation.peer)}
+                title="Voice Call"
+                className="p-2.5 rounded-full hover:bg-black/5 dark:hover:bg-[var(--tg-surface)] active:bg-white/15 md:hover:text-[var(--tg-text)] transition cursor-pointer"
+              >
+                <Phone className="w-[18px] h-[18px]" />
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setSearchOpen((v) => !v)}
+              title="Search in chat"
+              className={`${
+                conversation.isBot ? 'inline-flex' : 'hidden sm:inline-flex'
+              } p-2.5 rounded-full hover:bg-black/5 dark:hover:bg-[var(--tg-surface)] md:hover:text-[var(--tg-text)] transition cursor-pointer`}
+            >
+              <Search className="w-[18px] h-[18px]" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setDesktopInfoOpen((v) => !v)}
+              title="Toggle User Info Panel"
+              className={`hidden lg:inline-flex p-2.5 rounded-full hover:bg-black/5 dark:hover:bg-[var(--tg-surface)] transition cursor-pointer ${
+                desktopInfoOpen ? 'text-[var(--tg-accent)] bg-[var(--tg-accent)]/10' : 'hover:text-[var(--tg-text)]'
+              }`}
+            >
+              <PanelRight className="w-[18px] h-[18px]" />
+            </button>
+
+            {!conversation.isBot && (
+              <button
+                type="button"
+                onClick={() => setOptionsOpen((v) => !v)}
+                title="Chat options"
+                className="p-2.5 rounded-full hover:bg-black/5 dark:hover:bg-[var(--tg-surface)] active:bg-white/15 md:hover:text-[var(--tg-text)] transition cursor-pointer"
+              >
+                <MoreVertical className="w-[18px] h-[18px]" />
+              </button>
+            )}
+
+            {optionsOpen && (
+              <div
+                onMouseLeave={() => setOptionsOpen(false)}
+                className="absolute right-0 top-12 w-56 rounded-2xl bg-[var(--tg-sidebar)] text-[var(--tg-text)] border border-[var(--tg-border)] shadow-2xl p-2 z-30"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOptionsOpen(false);
+                    setSearchOpen((v) => !v);
+                  }}
+                  className="sm:hidden w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs hover:bg-[var(--tg-surface)] cursor-pointer"
+                >
+                  <Search className="w-3.5 h-3.5" /> Search Messages
+                </button>
+                <div className="px-2.5 py-1.5 text-[11px] font-semibold text-[var(--tg-muted)]">
+                  Disappearing Timer (max 36h)
+                </div>
+                {[
+                  { sec: 0, label: 'Default (36h Auto-Wipe)' },
+                  { sec: 30, label: '30 seconds' },
+                  { sec: 300, label: '5 minutes' },
+                  { sec: 3600, label: '1 hour' },
+                  { sec: 86400, label: '24 hours' },
+                ].map((opt) => (
+                  <button
+                    key={opt.sec}
+                    type="button"
+                    onClick={() => setDisappearingTimer(opt.sec)}
+                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs hover:bg-[var(--tg-surface)] cursor-pointer ${
+                      conversation.disappearingSeconds === opt.sec
+                        ? 'text-[var(--tg-accent)] font-semibold'
+                        : ''
+                    }`}
+                  >
+                    <span>{opt.label}</span>
+                    {conversation.disappearingSeconds === opt.sec && <span>✓</span>}
+                  </button>
+                ))}
+                <div className="my-1 border-t border-[var(--tg-border)]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOptionsOpen(false);
+                    setSafetyModalOpen(true);
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs hover:bg-[var(--tg-surface)] cursor-pointer"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
+                  Verify Safety Number
+                </button>
+              </div>
+            )}
+          </div>
+        </header>
+
+        {/* Public Key Change Security Warning */}
+        {!conversation.isBot && keyChangesByPeerId[conversation.peer.id] && (
+          <div className="relative z-20 px-3 sm:px-4 py-2 bg-rose-500/15 border-b border-rose-500/35 flex items-center justify-between gap-2.5 shrink-0 backdrop-blur-md">
+            <div className="flex items-center gap-2 min-w-0">
+              <ShieldAlert className="w-4 h-4 text-rose-500 dark:text-rose-400 shrink-0" />
+              <span className="text-[11.5px] text-rose-800 dark:text-rose-200 leading-snug truncate">
+                Security notice: <strong>@{conversation.peer.username}</strong>&apos;s encryption keys changed!
+              </span>
+            </div>
             <button
               type="button"
               onClick={() => setSafetyModalOpen(true)}
-              className="px-2 py-0.5 rounded-md bg-amber-500/25 hover:bg-amber-500/35 text-amber-200 text-[10.5px] font-semibold shrink-0 cursor-pointer transition"
+              className="px-2.5 py-1 rounded-lg bg-rose-500 hover:bg-rose-400 text-white text-[11px] font-semibold shrink-0 cursor-pointer transition"
             >
-              Verify
+              Verify Key
             </button>
           </div>
         )}
 
-      {/* Telegram Pinned Message Banner */}
-      {pinnedMessage && (
-        <div className="relative z-20 px-3 sm:px-4 py-2 bg-[var(--tg-sidebar)]/95 backdrop-blur-md border-b border-[var(--tg-border)] flex items-center justify-between gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => jumpToMessage(pinnedMessage.id)}
-            className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
-          >
-            <div className="w-0.5 h-7 rounded-full bg-[var(--tg-accent)] shrink-0" />
-            <div className="min-w-0">
-              <div className="text-[11px] font-semibold text-[var(--tg-accent)] flex items-center gap-1">
-                <Pin className="w-3 h-3" /> Pinned Message
-              </div>
-              <div className="text-xs text-[var(--tg-muted)] truncate">
-                {pinnedMessage.decrypted?.text ??
-                  pinnedMessage.decrypted?.media?.fileName ??
-                  `[${pinnedMessage.decrypted?.kind ?? 'Encrypted'}]`}
-              </div>
+        {/* First-Contact Out-of-Band Verification Notice */}
+        {!conversation.isBot &&
+          !keyChangesByPeerId[conversation.peer.id] &&
+          !isKeyVerifiedOutOfBand && (
+            <div className="relative z-20 px-3 sm:px-4 py-1.5 bg-[var(--tg-sidebar)]/85 backdrop-blur-md border-b border-[var(--tg-border)] flex items-center justify-between gap-2 shrink-0">
+              <span className="text-[11px] text-[var(--tg-muted)] truncate">
+                Compare Safety Number with{' '}
+                <strong className="text-[var(--tg-text)]">@{conversation.peer.username}</strong> to verify E2EE identity.
+              </span>
+              <button
+                type="button"
+                onClick={() => setSafetyModalOpen(true)}
+                className="px-2.5 py-0.5 rounded-full bg-[var(--tg-accent)]/15 hover:bg-[var(--tg-accent)]/25 text-[var(--tg-accent)] text-[10.5px] font-semibold shrink-0 cursor-pointer transition"
+              >
+                Verify
+              </button>
             </div>
-          </button>
-          <button
-            type="button"
-            onClick={() => handlePin(pinnedMessage)}
-            className="p-1.5 text-[var(--tg-muted)] hover:text-[var(--tg-text)] cursor-pointer"
-            title="Unpin"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
+          )}
 
-      {/* In-Chat Search Bar */}
-      <AnimatePresence>
-        {searchOpen && (
-          <motion.div
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: 'auto', opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            className="relative z-20 px-4 py-2 bg-[var(--tg-sidebar)] border-b border-[var(--tg-border)] flex items-center gap-2"
-          >
-            <Search className="w-3.5 h-3.5 text-[var(--tg-muted)]" />
-            <input
-              type="text"
-              value={inChatQuery}
-              onChange={(e) => setInChatQuery(e.target.value)}
-              placeholder="Search decrypted messages..."
-              autoFocus
-              className="flex-1 bg-transparent text-xs focus:outline-none"
-            />
+        {/* Telegram Pinned Message Banner */}
+        {pinnedMessage && (
+          <div className="relative z-20 px-3 sm:px-4 py-1.5 bg-[var(--tg-sidebar)]/95 backdrop-blur-md border-b border-[var(--tg-border)] flex items-center justify-between gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => {
-                setInChatQuery('');
-                setSearchOpen(false);
-              }}
-              className="text-[var(--tg-muted)] hover:text-[var(--tg-text)] cursor-pointer"
+              onClick={() => jumpToMessage(pinnedMessage.id)}
+              className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+            >
+              <div className="w-[3px] h-7 rounded-full bg-[var(--tg-accent)] shrink-0" />
+              <div className="min-w-0">
+                <div className="text-[11px] font-semibold text-[var(--tg-accent)] flex items-center gap-1">
+                  <Pin className="w-3 h-3" /> Pinned Message
+                </div>
+                <div className="text-xs text-[var(--tg-muted)] truncate">
+                  {pinnedMessage.decrypted?.text ??
+                    pinnedMessage.decrypted?.media?.fileName ??
+                    `[${pinnedMessage.decrypted?.kind ?? 'Encrypted'}]`}
+                </div>
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => handlePin(pinnedMessage)}
+              className="p-1.5 text-[var(--tg-muted)] hover:text-[var(--tg-text)] cursor-pointer"
+              title="Unpin"
             >
               <X className="w-4 h-4" />
             </button>
-          </motion.div>
+          </div>
         )}
-      </AnimatePresence>
 
-      {/* Message Stream */}
-      <div
-        ref={scrollContainerRef}
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-          setShowScrollDown(dist > 180);
-        }}
-        className="relative z-10 flex-1 min-h-0 overflow-y-auto overflow-x-hidden tg-scroll px-2.5 sm:px-6 py-3"
-      >
-        <div className="max-w-3xl mx-auto">
-          {visibleMessages.length === 0 && !inChatQuery && (
-            <div className="my-12 mx-auto max-w-xs rounded-3xl bg-[var(--tg-sidebar)] border border-[var(--tg-border)] p-5 text-center shadow-lg">
-              <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 text-emerald-400 flex items-center justify-center mx-auto mb-3">
-                <ShieldCheck className="w-6 h-6" />
-              </div>
-              <div className="text-sm font-bold mb-1">
-                No messages here yet...
-              </div>
-              <p className="text-[11px] text-[var(--tg-muted)] leading-relaxed">
-                End-to-end encrypted with X25519 + AES-256-GCM. Messages auto-wipe after 36 hours.
-              </p>
-            </div>
+        {/* In-Chat Search Bar */}
+        <AnimatePresence>
+          {searchOpen && (
+            <motion.div
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: 'auto', opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              className="relative z-20 px-4 py-2 bg-[var(--tg-sidebar)] border-b border-[var(--tg-border)] flex items-center gap-2"
+            >
+              <Search className="w-3.5 h-3.5 text-[var(--tg-muted)]" />
+              <input
+                type="text"
+                value={inChatQuery}
+                onChange={(e) => setInChatQuery(e.target.value)}
+                placeholder="Search decrypted messages..."
+                autoFocus
+                className="flex-1 bg-transparent text-xs focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  setInChatQuery('');
+                  setSearchOpen(false);
+                }}
+                className="text-[var(--tg-muted)] hover:text-[var(--tg-text)] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </motion.div>
           )}
+        </AnimatePresence>
 
-          {visibleMessages.map((msg, idx) => {
-            const prev = visibleMessages[idx - 1];
-            const next = visibleMessages[idx + 1];
-            const curDate = dateLabel(msg.createdAt);
-            const prevDate = prev ? dateLabel(prev.createdAt) : null;
-            const nextDate = next ? dateLabel(next.createdAt) : null;
-            const showDatePill = curDate !== prevDate;
-            const isGroupStart = !prev || prev.senderId !== msg.senderId || prevDate !== curDate;
-            const isGroupEnd = !next || next.senderId !== msg.senderId || nextDate !== curDate;
-
-            return (
-              <React.Fragment key={msg.id}>
-                {showDatePill && (
-                  <div className="sticky top-2 z-10 flex justify-center my-2.5 pointer-events-none">
-                    <span className="px-3 py-0.5 rounded-full bg-black/40 text-white text-[11px] font-medium">
-                      {curDate}
-                    </span>
-                  </div>
-                )}
-                <MessageBubble
-                  message={msg}
-                  isOwn={msg.senderId === user?.id}
-                  isGroupStart={isGroupStart}
-                  isGroupEnd={isGroupEnd}
-                  isHighlighted={highlightedId === msg.id}
-                  peerDisplayName={conversation.peer.displayName}
-                  onReply={(m) => {
-                    setEditingMsg(null);
-                    setReplyTo(m);
-                  }}
-                  onForward={(m) => setForwardMsg(m)}
-                  onPin={handlePin}
-                  onEdit={(m) => {
-                    setReplyTo(null);
-                    setEditingMsg(m);
-                    setText(m.decrypted?.text ?? '');
-                  }}
-                  onDelete={handleDelete}
-                  onReact={handleReact}
-                  onJumpToMessage={jumpToMessage}
-                  onOpenLightbox={(url, title) => setLightbox({ url, title })}
-                  onMentionClick={(u) => void handleOpenMention(u)}
-                />
-              </React.Fragment>
-            );
-          })}
-
-          {isPeerTyping && (
-            <div className="flex justify-start mt-1 mb-2">
-              <div className="px-3.5 py-2.5 rounded-[18px] rounded-bl-[2px] bg-[var(--tg-bubble-in)] border border-[var(--tg-border)] shadow-sm inline-flex items-center gap-1">
-                <span className="w-1.5 h-1.5 rounded-full bg-[var(--tg-muted)] animate-bounce [animation-delay:-0.3s]" />
-                <span className="w-1.5 h-1.5 rounded-full bg-[var(--tg-muted)] animate-bounce [animation-delay:-0.15s]" />
-                <span className="w-1.5 h-1.5 rounded-full bg-[var(--tg-muted)] animate-bounce" />
+        {/* Message Stream */}
+        <div
+          ref={scrollContainerRef}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+            setShowScrollDown(dist > 180);
+          }}
+          className="relative z-10 flex-1 min-h-0 overflow-y-auto overflow-x-hidden tg-scroll px-3 sm:px-6 py-3"
+        >
+          <div className="max-w-[720px] mx-auto">
+            {visibleMessages.length === 0 && !inChatQuery && (
+              <div className="my-14 mx-auto max-w-[270px] rounded-2xl bg-black/28 dark:bg-[#17212B]/85 backdrop-blur-md p-5 text-center text-white shadow-lg">
+                <div className="w-11 h-11 rounded-2xl bg-white/15 flex items-center justify-center mx-auto mb-3">
+                  <ShieldCheck className="w-6 h-6 text-emerald-300" />
+                </div>
+                <div className="text-[14px] font-semibold mb-1">No messages here yet...</div>
+                <p className="text-[11.5px] text-white/80 leading-relaxed">
+                  End-to-end encrypted with X25519 + AES-256-GCM. Auto-wipes after 36h.
+                </p>
               </div>
-            </div>
-          )}
+            )}
 
-          <div ref={messagesEndRef} />
+            {visibleMessages.map((msg, idx) => {
+              const prev = visibleMessages[idx - 1];
+              const next = visibleMessages[idx + 1];
+              const curDate = dateLabel(msg.createdAt);
+              const prevDate = prev ? dateLabel(prev.createdAt) : null;
+              const nextDate = next ? dateLabel(next.createdAt) : null;
+              const showDatePill = curDate !== prevDate;
+              const isGroupStart =
+                !prev || prev.senderId !== msg.senderId || prevDate !== curDate;
+              const isGroupEnd =
+                !next || next.senderId !== msg.senderId || nextDate !== curDate;
+
+              return (
+                <React.Fragment key={msg.id}>
+                  {showDatePill && (
+                    <div className="sticky top-2 z-10 flex justify-center my-2.5 pointer-events-none">
+                      <span className="px-3 py-0.5 rounded-full bg-black/28 dark:bg-black/40 backdrop-blur-sm text-white text-[11.5px] font-medium shadow-sm">
+                        {curDate}
+                      </span>
+                    </div>
+                  )}
+                  <MessageBubble
+                    message={msg}
+                    isOwn={msg.senderId === user?.id}
+                    isGroupStart={isGroupStart}
+                    isGroupEnd={isGroupEnd}
+                    isHighlighted={highlightedId === msg.id}
+                    peerDisplayName={conversation.peer.displayName}
+                    onReply={(m) => {
+                      setEditingMsg(null);
+                      setReplyTo(m);
+                      window.setTimeout(() => composerInputRef.current?.focus(), 30);
+                    }}
+                    onForward={(m) => setForwardMsg(m)}
+                    onPin={handlePin}
+                    onEdit={(m) => {
+                      setReplyTo(null);
+                      setEditingMsg(m);
+                      setText(m.decrypted?.text ?? '');
+                      window.setTimeout(() => composerInputRef.current?.focus(), 30);
+                    }}
+                    onDelete={handleDelete}
+                    onReact={handleReact}
+                    onJumpToMessage={jumpToMessage}
+                    onOpenLightbox={(url, title) => setLightbox({ url, title })}
+                    onMentionClick={(u) => void handleOpenMention(u)}
+                  />
+                </React.Fragment>
+              );
+            })}
+
+            {isPeerTyping && (
+              <div className="flex justify-start mt-1 mb-2">
+                <div className="px-3.5 py-2.5 rounded-[17px] rounded-bl-[3px] tg-bubble-in inline-flex items-center gap-1">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--tg-muted)] tg-dot-1" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--tg-muted)] tg-dot-2" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--tg-muted)] tg-dot-3" />
+                </div>
+              </div>
+            )}
+
+            <div ref={messagesEndRef} />
+          </div>
         </div>
-      </div>
 
-      {/* Scroll to bottom FAB */}
-      <AnimatePresence>
-        {showScrollDown && (
-          <motion.button
-            initial={{ opacity: 0, scale: 0.8, y: 10 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.8, y: 10 }}
-            type="button"
-            onClick={() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })}
-            className="absolute right-4 bottom-20 z-20 w-10 h-10 rounded-full bg-[var(--tg-sidebar)]/95 border border-[var(--tg-border)] shadow-xl flex items-center justify-center text-[var(--tg-muted)] hover:text-[var(--tg-accent)] cursor-pointer"
-            aria-label="Scroll to latest messages"
-          >
-            <ChevronDown className="w-5 h-5" />
-          </motion.button>
-        )}
-      </AnimatePresence>
+        {/* Scroll to Bottom FAB */}
+        <AnimatePresence>
+          {showScrollDown && (
+            <motion.button
+              initial={{ opacity: 0, scale: 0.75, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.75, y: 12 }}
+              transition={{ duration: 0.16 }}
+              type="button"
+              onClick={() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })}
+              className="absolute right-4 bottom-20 z-20 w-10 h-10 rounded-full bg-[var(--tg-sidebar)] border border-[var(--tg-border)] shadow-lg flex items-center justify-center text-[var(--tg-muted)] hover:text-[var(--tg-accent)] cursor-pointer"
+              aria-label="Scroll to latest messages"
+            >
+              <ChevronDown className="w-5 h-5" />
+            </motion.button>
+          )}
+        </AnimatePresence>
 
-      {/* Telegram Emoji / Tenor Stickers / Tenor GIFs Drawer & Mobile Bottom Sheet */}
-      <AnimatePresence>
-        {drawerTab && (
-          <motion.div
-            initial={{ opacity: 0, y: 28 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 28 }}
-            className="relative z-30 sm:mx-auto sm:max-w-xl w-full sm:mb-1 rounded-t-3xl sm:rounded-2xl bg-[var(--tg-sidebar)] border-t sm:border border-[var(--tg-border)] shadow-2xl overflow-hidden"
-          >
-            <div className="sm:hidden flex justify-center pt-2">
-              <span className="w-9 h-1 rounded-full bg-white/20" />
-            </div>
-
-            <div className="flex items-center justify-between px-3 py-2 border-b border-[var(--tg-border)]">
-              <div className="flex gap-1">
-                {(['emoji', 'stickers', 'gifs'] as const).map((tab) => (
-                  <button
-                    key={tab}
-                    type="button"
-                    onClick={() => setDrawerTab(tab)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold capitalize cursor-pointer transition ${
-                      drawerTab === tab
-                        ? 'bg-[var(--tg-accent)] text-white'
-                        : 'text-[var(--tg-muted)] hover:bg-[var(--tg-surface)]'
-                    }`}
-                  >
-                    {tab === 'gifs' ? 'GIFs' : tab === 'stickers' ? 'Stickers' : 'Emoji'}
-                  </button>
-                ))}
+        {/* Desktop Floating Emoji/Sticker/GIF Popover */}
+        <AnimatePresence>
+          {drawerTab && (
+            <motion.div
+              initial={{ opacity: 0, y: 16, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 16, scale: 0.96 }}
+              transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+              className="hidden md:block relative z-30 mx-auto w-full max-w-[720px] px-4 mb-1.5"
+            >
+              <div className="w-[360px] rounded-2xl bg-[var(--tg-sidebar)] border border-[var(--tg-border)] shadow-[0_16px_48px_rgba(0,0,0,0.32)] overflow-hidden">
+                {emojiDrawerContent}
               </div>
-              <button type="button" onClick={() => setDrawerTab(null)} className="p-1.5 cursor-pointer">
-                <X className="w-4 h-4 text-[var(--tg-muted)]" />
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Reply / Edit Banner */}
+        {(replyTo || editingMsg) && (
+          <div className="relative z-20 mx-auto w-full max-w-[720px] px-3 sm:px-4 md:mb-1.5">
+            <div className="px-3.5 py-2 bg-[var(--tg-sidebar)] border-t md:border border-[var(--tg-border)] md:rounded-2xl md:shadow-lg flex items-center justify-between gap-3">
+              <div className="border-l-[3px] border-[var(--tg-accent)] pl-2.5 min-w-0">
+                <div className="text-xs font-semibold text-[var(--tg-accent)]">
+                  {editingMsg
+                    ? 'Edit message'
+                    : `Reply to @${
+                        replyTo?.senderId === user?.id
+                          ? user?.username
+                          : conversation.peer.username
+                      }`}
+                </div>
+                <div className="text-xs text-[var(--tg-muted)] truncate">
+                  {(editingMsg ?? replyTo)?.decrypted?.text ?? '[Encrypted media]'}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setReplyTo(null);
+                  setEditingMsg(null);
+                  if (editingMsg) setText('');
+                }}
+                className="p-1 text-[var(--tg-muted)] hover:text-[var(--tg-text)] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
               </button>
             </div>
-
-            {(drawerTab === 'gifs' || drawerTab === 'stickers') && (
-              <div className="px-3 pt-2.5">
-                <div className="relative">
-                  <Search className="w-3.5 h-3.5 text-[var(--tg-muted)] absolute left-3 top-2.5" />
-                  <input
-                    type="text"
-                    value={tenorQuery}
-                    onChange={(e) => setTenorQuery(e.target.value)}
-                    placeholder={`Search ${drawerTab === 'gifs' ? 'GIFs & Animated Reactions' : 'Stickers'}...`}
-                    className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-[var(--tg-surface)] text-xs focus:outline-none"
-                  />
-                </div>
-              </div>
-            )}
-
-            <div className="p-3 max-h-64 overflow-y-auto tg-scroll">
-              {drawerTab === 'emoji' && (
-                <div className="grid grid-cols-8 gap-1.5">
-                  {QUICK_EMOJIS.map((em) => (
-                    <button
-                      key={em}
-                      type="button"
-                      onClick={() => setText((t) => t + em)}
-                      className="text-2xl py-1.5 rounded-xl hover:bg-[var(--tg-surface)] cursor-pointer"
-                    >
-                      {em}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {drawerTab === 'stickers' && (
-                <div className="space-y-3">
-                  {tenorLoading ? (
-                    <div className="text-[11px] text-center text-[var(--tg-muted)] py-8">
-                      Fetching live stickers...
-                    </div>
-                  ) : tenorItems.length > 0 ? (
-                    <div>
-                      <div className="text-[11px] font-semibold text-[var(--tg-muted)] mb-1.5">
-                        Live Stickers
-                      </div>
-                      <div className="grid grid-cols-4 gap-2">
-                        {tenorItems.map((item) => (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => {
-                              setDrawerTab(null);
-                              void sendEncryptedPayload({
-                                kind: 'sticker',
-                                stickerUrl: item.mediaUrl,
-                                sentAt: Date.now(),
-                              });
-                            }}
-                            className="p-1.5 rounded-xl hover:bg-[var(--tg-surface)] transition flex items-center justify-center cursor-pointer"
-                          >
-                            <img
-                              src={item.previewUrl}
-                              alt={item.title}
-                              className="w-16 h-16 object-contain"
-                            />
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="text-[11px] text-center text-[var(--tg-muted)] py-8">
-                      No stickers found{tenorQuery.trim() ? ` for "${tenorQuery.trim()}"` : ''}.
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {drawerTab === 'gifs' && (
-                <div className="space-y-3">
-                  {tenorLoading ? (
-                    <div className="text-[11px] text-center text-[var(--tg-muted)] py-8">
-                      Fetching live GIFs...
-                    </div>
-                  ) : tenorItems.length > 0 ? (
-                    <div className="grid grid-cols-3 gap-2">
-                      {tenorItems.map((item) => (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => {
-                            setDrawerTab(null);
-                            void sendEncryptedPayload({
-                              kind: 'gif',
-                              gifUrl: item.mediaUrl,
-                              gifTitle: item.title,
-                              sentAt: Date.now(),
-                            });
-                          }}
-                          className="h-24 rounded-xl overflow-hidden bg-black/20 hover:ring-2 hover:ring-[var(--tg-accent)] transition cursor-pointer"
-                        >
-                          <img
-                            src={item.previewUrl}
-                            alt={item.title}
-                            className={`w-full h-full ${
-                              item.id.startsWith('noto-') ? 'object-contain p-2' : 'object-cover'
-                            }`}
-                          />
-                        </button>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="text-[11px] text-center text-[var(--tg-muted)] py-8">
-                      No GIFs found{tenorQuery.trim() ? ` for "${tenorQuery.trim()}"` : ''}.
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          </motion.div>
+          </div>
         )}
-      </AnimatePresence>
 
-      {/* Reply / Edit Banner */}
-      {(replyTo || editingMsg) && (
-        <div className="relative z-20 mx-auto w-full max-w-3xl px-4 md:px-5 py-2 bg-[var(--tg-sidebar)] border-t border-[var(--tg-border)] md:border md:rounded-2xl md:mb-1.5 md:shadow-lg flex items-center justify-between gap-3">
-          <div className="border-l-2 border-[var(--tg-accent)] pl-2.5 min-w-0">
-            <div className="text-xs font-semibold text-[var(--tg-accent)]">
-              {editingMsg
-                ? 'Editing message'
-                : `Reply to @${
-                    replyTo?.senderId === user?.id ? user?.username : conversation.peer.username
-                  }`}
-            </div>
-            <div className="text-xs text-[var(--tg-muted)] truncate">
-              {(editingMsg ?? replyTo)?.decrypted?.text ?? '[Encrypted media]'}
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              setReplyTo(null);
-              setEditingMsg(null);
-              if (editingMsg) setText('');
-            }}
-            className="p-1 text-[var(--tg-muted)] hover:text-[var(--tg-text)] cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
-
-      {/* Authentic Telegram Bottom Composer Bar (Docked on Mobile, Floating Pill on Desktop) */}
-      <footer className="relative z-20 px-2 sm:px-3 md:px-4 py-1.5 md:pt-1 md:pb-3.5 pb-safe bg-[var(--tg-sidebar)] border-t border-[var(--tg-border)] md:bg-transparent md:border-t-0 shrink-0">
-        {conversation.isBot ? (
-          <div className="max-w-md mx-auto py-2 md:py-2.5 md:px-5 md:rounded-full md:bg-[var(--tg-sidebar)] md:border md:border-[var(--tg-border)] md:shadow-[0_6px_22px_rgba(0,0,0,0.22)] text-center text-xs font-medium text-[var(--tg-muted)] flex items-center justify-center gap-1.5">
-            <BadgeCheck className="w-4 h-4 text-[#4EA4F6]" />
-            Official OutPostChat Announcements • Read-only
-          </div>
-        ) : (
-        <div className="max-w-3xl mx-auto flex items-center gap-1.5 relative">
-          <input
-            ref={photoInputRef}
-            type="file"
-            accept="image/*,video/*"
-            onChange={handlePhotoVideoPick}
-            className="hidden"
-          />
-          <input
-            ref={docInputRef}
-            type="file"
-            onChange={handleDocPick}
-            className="hidden"
-          />
-
-          <AnimatePresence>
-            {attachOpen && (
-              <>
-                <motion.div
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  onClick={() => setAttachOpen(false)}
-                  className="fixed inset-0 z-20 bg-black/40"
-                />
-                <motion.div
-                  initial={{ opacity: 0, y: 20, scale: 0.96 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: 20, scale: 0.96 }}
-                  transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-                  className="absolute bottom-14 right-0 left-0 sm:left-auto sm:w-80 rounded-t-3xl sm:rounded-2xl bg-[var(--tg-sidebar)] border border-[var(--tg-border)] shadow-2xl p-4 z-30"
-                >
-                  <div className="grid grid-cols-4 gap-3 text-center">
-                    <button
-                      type="button"
-                      onClick={() => photoInputRef.current?.click()}
-                      className="flex flex-col items-center gap-1.5 cursor-pointer group"
-                    >
-                      <span className="w-12 h-12 rounded-full bg-sky-500 text-white flex items-center justify-center shadow-md group-active:scale-95 transition">
-                        <ImageIcon className="w-5 h-5" />
-                      </span>
-                      <span className="text-[11px] font-medium">Gallery</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => docInputRef.current?.click()}
-                      className="flex flex-col items-center gap-1.5 cursor-pointer group"
-                    >
-                      <span className="w-12 h-12 rounded-full bg-violet-500 text-white flex items-center justify-center shadow-md group-active:scale-95 transition">
-                        <FileText className="w-5 h-5" />
-                      </span>
-                      <span className="text-[11px] font-medium">File</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setViewOnce((v) => !v);
-                        setAttachOpen(false);
-                      }}
-                      className="flex flex-col items-center gap-1.5 cursor-pointer group"
-                    >
-                      <span
-                        className={`w-12 h-12 rounded-full flex items-center justify-center shadow-md group-active:scale-95 transition ${
-                          viewOnce
-                            ? 'bg-amber-500 text-black'
-                            : 'bg-amber-500/80 text-white'
-                        }`}
-                      >
-                        <Flame className="w-5 h-5" />
-                      </span>
-                      <span className="text-[11px] font-medium">
-                        {viewOnce ? 'Burn ON' : 'View-Once'}
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAttachOpen(false);
-                        onStartCall(conversation.id, conversation.peer);
-                      }}
-                      className="flex flex-col items-center gap-1.5 cursor-pointer group"
-                    >
-                      <span className="w-12 h-12 rounded-full bg-emerald-500 text-white flex items-center justify-center shadow-md group-active:scale-95 transition">
-                        <Phone className="w-5 h-5" />
-                      </span>
-                      <span className="text-[11px] font-medium">Call</span>
-                    </button>
-                  </div>
-                </motion.div>
-              </>
-            )}
-          </AnimatePresence>
-
-          {recording ? (
-            <div className="flex-1 flex items-center justify-between px-4 py-2 rounded-2xl bg-rose-500/15 border border-rose-500/30">
-              <div className="flex items-center gap-2.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse" />
-                <span className="text-xs font-semibold text-rose-300 tabular-nums">
-                  Recording encrypted voice • {recSec}s
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => stopAndSendVoice(true)}
-                  className="px-2.5 py-1 rounded-lg text-xs text-[var(--tg-muted)] hover:text-white cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={() => stopAndSendVoice(false)}
-                  className="p-2 rounded-full bg-[var(--tg-accent)] text-white cursor-pointer"
-                  title="Send Voice Note"
-                >
-                  <Square className="w-3.5 h-3.5 fill-current" />
-                </button>
-              </div>
+        {/* =================================================================== */}
+        {/* COMPOSER BAR: Desktop Floating Tail Pill vs Mobile Docked Bar       */}
+        {/* =================================================================== */}
+        <footer className="relative z-20 px-2 sm:px-3 md:px-4 py-1.5 md:pt-0.5 md:pb-3.5 pb-safe bg-[var(--tg-sidebar)] border-t border-[var(--tg-border)] md:bg-transparent md:border-t-0 shrink-0">
+          {conversation.isBot ? (
+            <div className="max-w-md mx-auto py-2 md:py-2.5 md:px-5 md:rounded-full md:bg-[var(--tg-sidebar)] md:border md:border-[var(--tg-border)] md:shadow-lg text-center text-xs font-medium text-[var(--tg-muted)] flex items-center justify-center gap-1.5">
+              <BadgeCheck className="w-4 h-4 text-[#4EA4F6]" />
+              Official OutPostChat Announcements • Read-only
             </div>
           ) : (
-            <form onSubmit={handleSendText} className="flex-1 min-w-0 flex items-center gap-1.5">
-              <div className="flex-1 min-w-0 flex items-center gap-1 md:bg-[var(--tg-sidebar)] md:border md:border-[var(--tg-border)] md:rounded-[24px] md:px-2 md:py-1 md:shadow-[0_6px_24px_rgba(0,0,0,0.22)]">
-                <button
-                  type="button"
-                  onClick={() => setDrawerTab((t) => (t ? null : 'emoji'))}
-                  className={`p-2 rounded-full transition cursor-pointer shrink-0 ${
-                    drawerTab
-                      ? 'text-[var(--tg-accent)] bg-[var(--tg-accent)]/10'
-                      : 'text-[var(--tg-muted)] hover:text-[var(--tg-accent)] hover:bg-[var(--tg-surface)]'
-                  }`}
-                  title="Emojis, Stickers & GIFs"
-                >
-                  <Smile className="w-[22px] h-[22px]" />
-                </button>
+            <div className="max-w-[720px] mx-auto flex items-end gap-2 relative">
+              <input
+                ref={photoInputRef}
+                type="file"
+                accept="image/*,video/*"
+                onChange={handlePhotoVideoPick}
+                className="hidden"
+              />
+              <input
+                ref={docInputRef}
+                type="file"
+                onChange={handleDocPick}
+                className="hidden"
+              />
 
-                <input
-                  ref={composerInputRef}
-                  type="text"
-                  value={text}
-                  onChange={(e) => handleTypingChange(e.target.value)}
-                  placeholder={
-                    uploading
-                      ? 'Encrypting & uploading...'
-                      : viewOnce
-                      ? 'View-once message (burns 10s after read)...'
-                      : 'Message'
-                  }
-                  className="flex-1 min-w-0 bg-transparent text-[16px] sm:text-[15px] py-2 px-1.5 focus:outline-none placeholder:text-[var(--tg-muted)]"
-                />
+              {/* Attachment Sheet (Mobile Bottom Sheet / Desktop Popover) */}
+              <AnimatePresence>
+                {attachOpen && (
+                  <>
+                    <motion.div
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      exit={{ opacity: 0 }}
+                      onClick={() => setAttachOpen(false)}
+                      className="fixed inset-0 z-20 bg-black/40"
+                    />
+                    <motion.div
+                      initial={{ opacity: 0, y: 18, scale: 0.96 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: 18, scale: 0.96 }}
+                      transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                      className="absolute bottom-14 right-0 left-0 sm:left-auto sm:right-14 sm:w-80 rounded-t-3xl sm:rounded-2xl bg-[var(--tg-sidebar)] border border-[var(--tg-border)] shadow-2xl p-4 z-30"
+                    >
+                      <div className="grid grid-cols-4 gap-3 text-center">
+                        <button
+                          type="button"
+                          onClick={() => photoInputRef.current?.click()}
+                          className="flex flex-col items-center gap-1.5 cursor-pointer group"
+                        >
+                          <span className="w-12 h-12 rounded-full bg-sky-500 text-white flex items-center justify-center shadow-md group-active:scale-95 transition">
+                            <ImageIcon className="w-5 h-5" />
+                          </span>
+                          <span className="text-[11px] font-medium">Gallery</span>
+                        </button>
 
-                {viewOnce && (
-                  <button
-                    type="button"
-                    onClick={() => setViewOnce(false)}
-                    title="Tap to turn off View-Once"
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-amber-500/15 text-amber-400 text-[10px] font-semibold shrink-0 cursor-pointer"
-                  >
-                    <Flame className="w-3 h-3" /> 10s
-                  </button>
+                        <button
+                          type="button"
+                          onClick={() => docInputRef.current?.click()}
+                          className="flex flex-col items-center gap-1.5 cursor-pointer group"
+                        >
+                          <span className="w-12 h-12 rounded-full bg-violet-500 text-white flex items-center justify-center shadow-md group-active:scale-95 transition">
+                            <FileText className="w-5 h-5" />
+                          </span>
+                          <span className="text-[11px] font-medium">File</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setViewOnce((v) => !v);
+                            setAttachOpen(false);
+                          }}
+                          className="flex flex-col items-center gap-1.5 cursor-pointer group"
+                        >
+                          <span
+                            className={`w-12 h-12 rounded-full flex items-center justify-center shadow-md group-active:scale-95 transition ${
+                              viewOnce
+                                ? 'bg-amber-500 text-black'
+                                : 'bg-amber-500/85 text-white'
+                            }`}
+                          >
+                            <Flame className="w-5 h-5" />
+                          </span>
+                          <span className="text-[11px] font-medium">
+                            {viewOnce ? 'Burn ON' : 'View-Once'}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAttachOpen(false);
+                            onStartCall(conversation.id, conversation.peer);
+                          }}
+                          className="flex flex-col items-center gap-1.5 cursor-pointer group"
+                        >
+                          <span className="w-12 h-12 rounded-full bg-emerald-500 text-white flex items-center justify-center shadow-md group-active:scale-95 transition">
+                            <Phone className="w-5 h-5" />
+                          </span>
+                          <span className="text-[11px] font-medium">Call</span>
+                        </button>
+                      </div>
+                    </motion.div>
+                  </>
                 )}
+              </AnimatePresence>
 
-                <button
-                  type="button"
-                  onClick={() => setAttachOpen((v) => !v)}
-                  disabled={uploading}
-                  className="p-2 rounded-full hover:bg-[var(--tg-surface)] text-[var(--tg-muted)] hover:text-[var(--tg-text)] transition cursor-pointer shrink-0"
-                  title="Attach Encrypted Media"
-                >
-                  <Paperclip className="w-5 h-5" />
-                </button>
-              </div>
-
-              {text.trim() ? (
-                <button
-                  type="submit"
-                  className="w-10 h-10 md:w-11 md:h-11 rounded-full bg-[var(--tg-accent)] hover:bg-[var(--tg-accent-hover)] active:scale-95 text-white flex items-center justify-center shadow-[0_4px_14px_rgba(51,144,236,0.35)] transition cursor-pointer shrink-0"
-                  title="Send"
-                >
-                  <Send className="w-4 h-4" />
-                </button>
+              {recording ? (
+                <div className="flex-1 flex items-center justify-between px-4 py-2 rounded-2xl bg-[var(--tg-sidebar)] md:shadow-lg border border-rose-500/35">
+                  <div className="flex items-center gap-2.5">
+                    <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse" />
+                    <span className="text-xs font-semibold text-rose-500 dark:text-rose-300 tabular-nums">
+                      Recording voice • {recSec}s
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => stopAndSendVoice(true)}
+                      className="px-2.5 py-1 rounded-lg text-xs text-[var(--tg-muted)] hover:text-[var(--tg-text)] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => stopAndSendVoice(false)}
+                      className="p-2 rounded-full bg-[var(--tg-accent)] text-white cursor-pointer"
+                      title="Send Voice Note"
+                    >
+                      <Square className="w-3.5 h-3.5 fill-current" />
+                    </button>
+                  </div>
+                </div>
               ) : (
-                <button
-                  type="button"
-                  onClick={startVoiceRecording}
-                  className="w-10 h-10 md:w-11 md:h-11 rounded-full md:bg-[var(--tg-sidebar)] md:border md:border-[var(--tg-border)] md:shadow-[0_4px_16px_rgba(0,0,0,0.2)] hover:bg-[var(--tg-surface)] text-[var(--tg-muted)] hover:text-[var(--tg-accent)] flex items-center justify-center transition cursor-pointer shrink-0"
-                  title="Record Encrypted Voice Note"
+                <form
+                  onSubmit={handleSendText}
+                  className="flex-1 min-w-0 flex items-end gap-2"
                 >
-                  <Mic className="w-5 h-5" />
-                </button>
+                  {/* Input Pill (Flat on Mobile, Floating Bubble with Tail on Desktop) */}
+                  <div className="relative flex-1 min-w-0 flex items-center gap-1 md:bg-[var(--tg-sidebar)] md:rounded-[22px] md:rounded-br-[4px] md:px-2 md:py-1 md:shadow-[0_2px_10px_rgba(0,0,0,0.16)]">
+                    {/* Desktop Composer Tail */}
+                    <svg
+                      viewBox="0 0 11 20"
+                      width="11"
+                      height="20"
+                      className="hidden md:block absolute bottom-0 -right-[7px] text-[var(--tg-sidebar)] pointer-events-none"
+                    >
+                      <path
+                        fill="currentColor"
+                        d="M0 20c5.5 0 9.5-3.2 11-8.5C9 15 5 17 0 17v3z"
+                      />
+                    </svg>
+
+                    <button
+                      type="button"
+                      onClick={() => setDrawerTab((t) => (t ? null : 'emoji'))}
+                      className={`p-2 rounded-full transition cursor-pointer shrink-0 ${
+                        drawerTab
+                          ? 'text-[var(--tg-accent)] bg-[var(--tg-accent)]/10'
+                          : 'text-[var(--tg-muted)] hover:text-[var(--tg-accent)] hover:bg-[var(--tg-surface)]'
+                      }`}
+                      title="Emojis, Stickers & GIFs"
+                    >
+                      <Smile className="w-[22px] h-[22px]" />
+                    </button>
+
+                    <input
+                      ref={composerInputRef}
+                      type="text"
+                      value={text}
+                      onChange={(e) => handleTypingChange(e.target.value)}
+                      placeholder={
+                        uploading
+                          ? 'Encrypting & uploading...'
+                          : viewOnce
+                          ? 'View-once message (burns 10s after read)...'
+                          : 'Message'
+                      }
+                      className="flex-1 min-w-0 bg-transparent text-[16px] md:text-[15px] py-2 px-1 focus:outline-none placeholder:text-[var(--tg-muted)]"
+                    />
+
+                    {viewOnce && (
+                      <button
+                        type="button"
+                        onClick={() => setViewOnce(false)}
+                        title="Tap to turn off View-Once"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-amber-500/15 text-amber-500 dark:text-amber-400 text-[10px] font-semibold shrink-0 cursor-pointer"
+                      >
+                        <Flame className="w-3 h-3" /> 10s
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => setAttachOpen((v) => !v)}
+                      disabled={uploading}
+                      className="p-2 rounded-full hover:bg-[var(--tg-surface)] text-[var(--tg-muted)] hover:text-[var(--tg-text)] transition cursor-pointer shrink-0"
+                      title="Attach Encrypted Media"
+                    >
+                      <Paperclip className="w-5 h-5" />
+                    </button>
+                  </div>
+
+                  {/* Send / Mic Button */}
+                  {text.trim() ? (
+                    <motion.button
+                      key="send-btn"
+                      initial={{ scale: 0.85 }}
+                      animate={{ scale: 1 }}
+                      whileTap={{ scale: 0.9 }}
+                      type="submit"
+                      className="w-10 h-10 md:w-[46px] md:h-[46px] rounded-full bg-[var(--tg-accent)] hover:bg-[var(--tg-accent-hover)] text-white flex items-center justify-center shadow-[0_3px_12px_rgba(51,144,236,0.38)] transition-colors cursor-pointer shrink-0"
+                      title="Send"
+                    >
+                      <Send className="w-[18px] h-[18px] ml-0.5" />
+                    </motion.button>
+                  ) : (
+                    <motion.button
+                      key="mic-btn"
+                      initial={{ scale: 0.85 }}
+                      animate={{ scale: 1 }}
+                      whileTap={{ scale: 0.9 }}
+                      type="button"
+                      onClick={startVoiceRecording}
+                      className="w-10 h-10 md:w-[46px] md:h-[46px] rounded-full md:bg-[var(--tg-sidebar)] md:shadow-[0_2px_10px_rgba(0,0,0,0.16)] hover:bg-[var(--tg-surface)] text-[var(--tg-muted)] hover:text-[var(--tg-accent)] flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                      title="Record Encrypted Voice Note"
+                    >
+                      <Mic className="w-5 h-5" />
+                    </motion.button>
+                  )}
+                </form>
               )}
-            </form>
+            </div>
           )}
-        </div>
+        </footer>
+
+        {/* Mobile Docked Emoji / Sticker / GIF Keyboard Drawer */}
+        <AnimatePresence>
+          {drawerTab && (
+            <motion.div
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: 'auto', opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              transition={{ duration: 0.18 }}
+              className="md:hidden relative z-30 bg-[var(--tg-sidebar)] border-t border-[var(--tg-border)] overflow-hidden pb-safe shrink-0"
+            >
+              {emojiDrawerContent}
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+
+      {/* ===================================================================== */}
+      {/* DESKTOP 3RD COLUMN: Docked Telegram User Info & Shared Media Sidebar  */}
+      {/* ===================================================================== */}
+      <AnimatePresence>
+        {desktopInfoOpen && (
+          <motion.aside
+            initial={{ width: 0, opacity: 0 }}
+            animate={{ width: 330, opacity: 1 }}
+            exit={{ width: 0, opacity: 0 }}
+            transition={{ type: 'tween', duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+            className="hidden lg:block h-full shrink-0 border-l border-[var(--tg-border)] overflow-hidden"
+          >
+            <div className="w-[330px] h-full">
+              <PeerInfoBody
+                conversation={conversation}
+                isOnline={isPeerOnline}
+                messages={rawMessages}
+                isDesktopDocked
+                onClose={() => setDesktopInfoOpen(false)}
+                onStartCall={onStartCall}
+                onOpenSearch={() => setSearchOpen(true)}
+                onOpenSafety={() => setSafetyModalOpen(true)}
+                onSetDisappearingTimer={(sec) => void setDisappearingTimer(sec)}
+                onJumpToMessage={jumpToMessage}
+                onOpenLightbox={(url, title) => setLightbox({ url, title })}
+                onMentionClick={(u) => void handleOpenMention(u)}
+              />
+            </div>
+          </motion.aside>
         )}
-      </footer>
+      </AnimatePresence>
 
       {/* Modals */}
       {safetyModalOpen && (
@@ -1530,7 +1693,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           >
             <div className="flex items-center justify-between mb-3">
               <h3 className="text-sm font-bold flex items-center gap-2">
-                <Forward className="w-4 h-4 text-[var(--tg-accent)]" /> Forward Message
+                <Forward className="w-4 h-4 text-[var(--tg-accent)]" /> Forward to...
               </h3>
               <button
                 type="button"
@@ -1544,39 +1707,41 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               {conversations
                 .filter((c) => !c.isBot)
                 .map((c) => (
-                <button
-                  key={c.id}
-                  type="button"
-                  onClick={() => void handleForwardTo(c)}
-                  className="w-full flex items-center gap-3 p-2.5 rounded-xl hover:bg-[var(--tg-surface)] transition text-left cursor-pointer"
-                >
-                  <Avatar
-                    username={c.peer.username}
-                    displayName={c.peer.displayName}
-                    avatarUrl={c.peer.avatarUrl}
-                    size="sm"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="text-sm font-semibold truncate flex items-center gap-1">
-                      <span className="truncate">{c.peer.displayName}</span>
-                      <VerifiedBadge user={c.peer} />
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => void handleForwardTo(c)}
+                    className="w-full flex items-center gap-3 p-2.5 rounded-xl hover:bg-[var(--tg-surface)] transition text-left cursor-pointer"
+                  >
+                    <Avatar
+                      username={c.peer.username}
+                      displayName={c.peer.displayName}
+                      avatarUrl={c.peer.avatarUrl}
+                      size="sm"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-semibold truncate flex items-center gap-1">
+                        <span className="truncate">{c.peer.displayName}</span>
+                        <VerifiedBadge user={c.peer} />
+                      </div>
+                      <div className="text-xs text-[var(--tg-muted)] truncate">
+                        @{c.peer.username}
+                      </div>
                     </div>
-                    <div className="text-xs text-[var(--tg-muted)] truncate">@{c.peer.username}</div>
-                  </div>
-                </button>
-              ))}
+                  </button>
+                ))}
             </div>
           </motion.div>
         </div>
       )}
 
       <AnimatePresence>
-        {peerInfoOpen && (
+        {mobileInfoOpen && (
           <PeerProfileModal
             conversation={conversation}
             isOnline={isPeerOnline}
             messages={rawMessages}
-            onClose={() => setPeerInfoOpen(false)}
+            onClose={() => setMobileInfoOpen(false)}
             onMessage={() => window.setTimeout(() => composerInputRef.current?.focus(), 60)}
             onStartCall={onStartCall}
             onOpenSearch={() => setSearchOpen(true)}
@@ -1592,12 +1757,12 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       {lightbox && (
         <div
           onClick={() => setLightbox(null)}
-          className="fixed inset-0 z-[70] bg-black/90 flex flex-col items-center justify-center p-4"
+          className="fixed inset-0 z-[70] bg-black/92 flex flex-col items-center justify-center p-4"
         >
           <button
             type="button"
             onClick={() => setLightbox(null)}
-            className="absolute top-4 right-4 p-2 rounded-full bg-white/10 text-white cursor-pointer"
+            className="absolute top-4 right-4 p-2.5 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>

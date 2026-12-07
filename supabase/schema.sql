@@ -65,6 +65,8 @@ CREATE TABLE IF NOT EXISTS public.sessions (
   user_id UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
   token_hash TEXT UNIQUE NOT NULL,
   ip_hash TEXT,
+  device_id_hash TEXT,
+  device_fp_hash TEXT,
   user_agent_summary TEXT,
   expires_at TIMESTAMPTZ NOT NULL,
   revoked_at TIMESTAMPTZ,
@@ -136,11 +138,11 @@ VALUES (1, FALSE, TRUE, '')
 ON CONFLICT (id) DO NOTHING;
 
 -- ------------------------------------------------------------------------------
--- 6. IP Hash & Account Ban List
+-- 6. IP Hash, Device & Account Ban List
 -- ------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.banned_identifiers (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  kind TEXT NOT NULL CHECK (kind IN ('ip_hash', 'username')),
+  kind TEXT NOT NULL CHECK (kind IN ('ip_hash', 'device_id', 'device_fp', 'username')),
   value TEXT NOT NULL,
   reason TEXT NOT NULL DEFAULT '',
   created_by UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
@@ -268,3 +270,42 @@ CREATE TABLE IF NOT EXISTS public.bot_announcements (
 
 CREATE INDEX IF NOT EXISTS idx_bot_announcements_created ON public.bot_announcements (created_at ASC);
 ALTER TABLE public.bot_announcements ENABLE ROW LEVEL SECURITY;
+
+-- ------------------------------------------------------------------------------
+-- 13. Device Tracking & 4-Hour Signup Cooldowns (Anti-Abuse + IP/Device Bans)
+-- ------------------------------------------------------------------------------
+ALTER TABLE public.sessions ADD COLUMN IF NOT EXISTS device_id_hash TEXT;
+ALTER TABLE public.sessions ADD COLUMN IF NOT EXISTS device_fp_hash TEXT;
+
+ALTER TABLE public.banned_identifiers DROP CONSTRAINT IF EXISTS banned_identifiers_kind_check;
+ALTER TABLE public.banned_identifiers
+  ADD CONSTRAINT banned_identifiers_kind_check
+  CHECK (kind IN ('ip_hash', 'device_id', 'device_fp', 'username'));
+
+CREATE TABLE IF NOT EXISTS public.user_devices (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+  ip_hash TEXT NOT NULL,
+  device_id_hash TEXT,
+  device_fp_hash TEXT,
+  last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_devices_uid ON public.user_devices (user_id);
+CREATE INDEX IF NOT EXISTS idx_user_devices_ip ON public.user_devices (ip_hash);
+CREATE INDEX IF NOT EXISTS idx_user_devices_did ON public.user_devices (device_id_hash);
+CREATE INDEX IF NOT EXISTS idx_user_devices_dfp ON public.user_devices (device_fp_hash);
+ALTER TABLE public.user_devices ENABLE ROW LEVEL SECURITY;
+
+CREATE TABLE IF NOT EXISTS public.signup_cooldowns (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  identifier_kind TEXT NOT NULL CHECK (identifier_kind IN ('device_id', 'device_fp', 'ip_device')),
+  identifier_hash TEXT NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT unique_signup_cooldown UNIQUE (identifier_kind, identifier_hash)
+);
+
+CREATE INDEX IF NOT EXISTS idx_signup_cooldowns_exp ON public.signup_cooldowns (expires_at);
+ALTER TABLE public.signup_cooldowns ENABLE ROW LEVEL SECURITY;

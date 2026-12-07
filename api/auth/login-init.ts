@@ -7,6 +7,7 @@ import {
   deriveDummySrpRecord,
   ensureBlazeSeeded,
   getClientIpHash,
+  isDeviceOrIpBanned,
   sealSrpSession,
   verifySameOrigin,
 } from '../_lib/security';
@@ -38,6 +39,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const rl = await checkRateLimit('auth', `login-init:${ipHash}`);
   if (!rl.success) {
     return res.status(429).json({ error: 'Too many login attempts. Try again later.' });
+  }
+  if (await isDeviceOrIpBanned(req)) {
+    return res.status(403).json({ error: 'Access denied: this IP or device has been banned.' });
   }
 
   const parsed = loginInitSchema.safeParse(req.body);

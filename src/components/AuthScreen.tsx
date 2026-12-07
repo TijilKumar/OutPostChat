@@ -7,9 +7,11 @@ import {
   Flame,
   KeyRound,
   Lock,
+  Moon,
   Phone,
   ShieldCheck,
   Sparkles,
+  Sun,
   UserCheck,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
@@ -25,6 +27,8 @@ export const AuthScreen: React.FC = () => {
   const user = useAppStore((s) => s.user);
   const needsKeyUnlock = useAppStore((s) => s.needsKeyUnlock);
   const systemState = useAppStore((s) => s.systemState);
+  const theme = useAppStore((s) => s.theme);
+  const setTheme = useAppStore((s) => s.setTheme);
   const setAuthUser = useAppStore((s) => s.setAuthUser);
   const setPrivateKeys = useAppStore((s) => s.setPrivateKeys);
   const resetSessionState = useAppStore((s) => s.resetSessionState);
@@ -137,23 +141,25 @@ export const AuthScreen: React.FC = () => {
 
   if (needsKeyUnlock && user) {
     return (
-      <div className="min-h-[100dvh] w-full flex items-center justify-center bg-[var(--tg-bg)] bg-[radial-gradient(ellipse_at_top,_rgba(78,164,246,0.18),_transparent_58%)] p-4">
+      <div className="min-h-[100dvh] w-full flex items-center justify-center bg-[var(--tg-bg)] p-4">
         <motion.div
           initial={{ opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
-          className="w-full max-w-md rounded-3xl bg-[var(--tg-sidebar)] border border-[var(--tg-border)] shadow-[0_24px_70px_rgba(0,0,0,0.5)] p-6 sm:p-8"
+          className="w-full max-w-[400px] rounded-[24px] bg-[var(--tg-sidebar)] border border-[var(--tg-border)] shadow-[0_20px_60px_rgba(0,0,0,0.28)] p-6 sm:p-8"
         >
           <div className="flex flex-col items-center text-center mb-6">
-            <img
-              src="/logo.png"
-              alt="OutPostChat"
-              className="w-16 h-16 rounded-2xl shadow-lg ring-1 ring-white/15 mb-4 object-cover"
-            />
-            <h1 className="text-xl font-bold tracking-tight">Unlock Encrypted Vault</h1>
+            <div className="w-16 h-16 rounded-full bg-[#3390EC]/15 p-1 mb-4">
+              <img
+                src="/logo.png"
+                alt="OutPostChat"
+                className="w-full h-full rounded-full object-cover"
+              />
+            </div>
+            <h1 className="text-xl font-bold tracking-tight">Enter Passcode</h1>
             <p className="text-xs text-[var(--tg-muted)] mt-1.5 leading-relaxed">
               Signed in as{' '}
               <span className="text-[var(--tg-accent)] font-semibold">@{user.username}</span>.
-              Enter your password to decrypt your private keys in browser memory.
+              Unlock your local X25519 + Ed25519 keys in memory.
             </p>
           </div>
 
@@ -164,10 +170,10 @@ export const AuthScreen: React.FC = () => {
                 type={showPass ? 'text' : 'password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Enter your password"
+                placeholder="Your vault password"
                 autoFocus
                 required
-                className="w-full pl-10 pr-10 py-3 rounded-2xl bg-[var(--tg-surface)] border border-[var(--tg-border)] text-[16px] sm:text-sm focus:outline-none focus:border-[var(--tg-accent)] transition"
+                className="w-full pl-10 pr-10 py-3 rounded-xl bg-[var(--tg-surface)] border border-[var(--tg-border)] text-[16px] sm:text-sm focus:outline-none focus:border-[var(--tg-accent)] transition"
               />
               <button
                 type="button"
@@ -179,7 +185,7 @@ export const AuthScreen: React.FC = () => {
             </div>
 
             {error && (
-              <div className="flex items-start gap-2 text-xs text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-xl p-3">
+              <div className="flex items-start gap-2 text-xs text-rose-500 dark:text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-xl p-3">
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>{error}</span>
               </div>
@@ -188,17 +194,17 @@ export const AuthScreen: React.FC = () => {
             <button
               type="submit"
               disabled={loading}
-              className="w-full py-3 rounded-2xl bg-[var(--tg-accent)] hover:bg-[var(--tg-accent-hover)] text-white text-sm font-semibold shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] transition active:scale-[0.99] disabled:opacity-60 cursor-pointer"
+              className="w-full py-3 rounded-xl bg-[var(--tg-accent)] hover:bg-[var(--tg-accent-hover)] text-white text-sm font-semibold uppercase tracking-wide transition active:scale-[0.99] disabled:opacity-60 cursor-pointer"
             >
-              {loading ? 'Deriving Argon2id Key...' : 'Unlock Keys'}
+              {loading ? 'Deriving Argon2id Key...' : 'Unlock'}
             </button>
 
             <button
               type="button"
               onClick={handleLogoutInstead}
-              className="w-full py-2 text-xs text-[var(--tg-muted)] hover:text-[var(--tg-text)] transition cursor-pointer"
+              className="w-full py-2 text-xs text-[var(--tg-accent)] hover:underline transition cursor-pointer"
             >
-              Sign out & switch account
+              Sign out &amp; switch account
             </button>
           </form>
         </motion.div>
@@ -207,216 +213,239 @@ export const AuthScreen: React.FC = () => {
   }
 
   return (
-    <div className="min-h-[100dvh] w-full flex flex-col items-center justify-center bg-[var(--tg-bg)] bg-[radial-gradient(circle_at_20%_15%,_rgba(78,164,246,0.16),_transparent_50%),radial-gradient(circle_at_85%_85%,_rgba(16,185,129,0.08),_transparent_50%)] p-4 overflow-y-auto">
-      {systemState.broadcastBanner && (
-        <div className="w-full max-w-md mb-3.5 px-4 py-2.5 rounded-2xl bg-sky-500/10 border border-sky-500/25 text-sky-300 text-xs text-center font-medium">
-          {systemState.broadcastBanner}
-        </div>
-      )}
-
-      {systemState.maintenanceMode && (
-        <div className="w-full max-w-md mb-3.5 px-4 py-2.5 rounded-2xl bg-amber-500/15 border border-amber-500/30 text-amber-300 text-xs text-center font-medium">
-          Maintenance mode is active. Only authorized operator access is permitted.
-        </div>
-      )}
-
-      <motion.div
-        initial={{ opacity: 0, y: 14 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
-        className="w-full max-w-md rounded-[28px] bg-[var(--tg-sidebar)] border border-[var(--tg-border)] shadow-[0_28px_80px_rgba(0,0,0,0.48)] p-6 sm:p-8"
+    <div className="relative min-h-[100dvh] w-full flex flex-col items-center justify-center bg-[var(--tg-bg)] p-4 overflow-y-auto">
+      {/* Top-Right Theme Toggle */}
+      <button
+        type="button"
+        onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+        className="fixed top-4 right-4 z-20 p-2.5 rounded-full bg-[var(--tg-sidebar)] border border-[var(--tg-border)] text-[var(--tg-muted)] hover:text-[var(--tg-text)] shadow-sm transition cursor-pointer"
+        title="Toggle Night Mode"
       >
-        <div className="flex flex-col items-center text-center mb-6">
-          <div className="relative mb-4">
-            <div className="w-20 h-20 rounded-2xl overflow-hidden shadow-2xl ring-1 ring-white/15">
-              <img src="/logo.png" alt="OutPostChat Logo" className="w-full h-full object-cover" />
+        {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+      </button>
+
+      {/* Telegram Top Accent Strip on Desktop */}
+      <div className="hidden sm:block fixed top-0 inset-x-0 h-56 bg-[#517DA2] dark:bg-[#17212B] pointer-events-none" />
+
+      <div className="relative z-10 w-full max-w-[410px]">
+        {systemState.broadcastBanner && (
+          <div className="mb-3 px-4 py-2.5 rounded-2xl bg-[var(--tg-sidebar)] border border-[var(--tg-accent)]/30 text-[var(--tg-accent)] text-xs text-center font-medium shadow">
+            {systemState.broadcastBanner}
+          </div>
+        )}
+
+        {systemState.maintenanceMode && (
+          <div className="mb-3 px-4 py-2.5 rounded-2xl bg-amber-500/15 border border-amber-500/30 text-amber-500 dark:text-amber-300 text-xs text-center font-medium">
+            Maintenance mode is active. Only authorized operator access is permitted.
+          </div>
+        )}
+
+        <motion.div
+          initial={{ opacity: 0, y: 14 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+          className="w-full rounded-[24px] bg-[var(--tg-sidebar)] border border-[var(--tg-border)] shadow-[0_18px_55px_rgba(0,0,0,0.22)] dark:shadow-[0_24px_70px_rgba(0,0,0,0.5)] p-6 sm:p-8"
+        >
+          <div className="flex flex-col items-center text-center mb-6">
+            <div className="relative mb-4">
+              <div className="w-20 h-20 rounded-full overflow-hidden shadow-lg ring-4 ring-[var(--tg-accent)]/15">
+                <img src="/logo.png" alt="OutPostChat Logo" className="w-full h-full object-cover" />
+              </div>
+              <span className="absolute -bottom-1 -right-1 px-2 py-0.5 rounded-full bg-emerald-500 text-white text-[9px] font-bold tracking-wider shadow">
+                E2EE
+              </span>
             </div>
-            <span className="absolute -bottom-1.5 -right-1.5 px-2 py-0.5 rounded-full bg-emerald-500 text-white text-[9px] font-bold tracking-wider shadow">
-              E2EE
-            </span>
+
+            <h1 className="text-[22px] font-bold tracking-tight">OutPostChat</h1>
+            <p className="text-xs text-[var(--tg-muted)] mt-1">
+              Sign in or create an anonymous zero-knowledge account
+            </p>
           </div>
 
-          <h1 className="text-2xl font-bold tracking-tight">OutPostChat</h1>
-          <p className="text-xs text-[var(--tg-muted)] mt-1">
-            Zero-Knowledge Anonymous Messenger
-          </p>
-        </div>
-
-        {/* Animated Segmented Switcher */}
-        <div className="relative grid grid-cols-2 p-1 rounded-2xl bg-[var(--tg-surface)] mb-5 border border-[var(--tg-border)]">
-          <button
-            type="button"
-            onClick={() => {
-              setMode('signin');
-              setError(null);
-            }}
-            className={`relative z-10 py-2.5 rounded-xl text-xs font-semibold transition cursor-pointer ${
-              mode === 'signin' ? 'text-white' : 'text-[var(--tg-muted)] hover:text-[var(--tg-text)]'
-            }`}
-          >
-            {mode === 'signin' && (
-              <motion.span
-                layoutId="authTabPill"
-                transition={{ type: 'spring', stiffness: 380, damping: 30 }}
-                className="absolute inset-0 rounded-xl bg-[var(--tg-accent)] shadow -z-10"
-              />
-            )}
-            Sign In
-          </button>
-          <button
-            type="button"
-            disabled={!systemState.registrationOpen}
-            onClick={() => {
-              setMode('signup');
-              setError(null);
-            }}
-            className={`relative z-10 py-2.5 rounded-xl text-xs font-semibold transition cursor-pointer disabled:opacity-40 ${
-              mode === 'signup' ? 'text-white' : 'text-[var(--tg-muted)] hover:text-[var(--tg-text)]'
-            }`}
-          >
-            {mode === 'signup' && (
-              <motion.span
-                layoutId="authTabPill"
-                transition={{ type: 'spring', stiffness: 380, damping: 30 }}
-                className="absolute inset-0 rounded-xl bg-[var(--tg-accent)] shadow -z-10"
-              />
-            )}
-            {systemState.registrationOpen ? 'Create Account' : 'Signups Closed'}
-          </button>
-        </div>
-
-        <form onSubmit={handleSubmit} className="space-y-3.5">
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <label className="text-[11px] font-medium text-[var(--tg-muted)]">Username</label>
-              {mode === 'signup' && (
-                <span className="text-[10px] font-medium text-amber-400">
-                  Permanently locked
-                </span>
+          {/* Telegram Segmented Switcher */}
+          <div className="relative grid grid-cols-2 p-1 rounded-xl bg-[var(--tg-surface)] mb-5 border border-[var(--tg-border)]">
+            <button
+              type="button"
+              onClick={() => {
+                setMode('signin');
+                setError(null);
+              }}
+              className={`relative z-10 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                mode === 'signin'
+                  ? 'text-white'
+                  : 'text-[var(--tg-muted)] hover:text-[var(--tg-text)]'
+              }`}
+            >
+              {mode === 'signin' && (
+                <motion.span
+                  layoutId="authTabPill"
+                  transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                  className="absolute inset-0 rounded-lg bg-[var(--tg-accent)] shadow -z-10"
+                />
               )}
-            </div>
-            <div className="relative">
-              <span className="absolute left-3.5 top-3 text-sm text-[var(--tg-muted)]">@</span>
-              <input
-                type="text"
-                value={username}
-                onChange={(e) => setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ''))}
-                placeholder="ghost_operator"
-                maxLength={24}
-                required
-                className="w-full pl-8 pr-4 py-2.5 rounded-2xl bg-[var(--tg-surface)] border border-[var(--tg-border)] text-[16px] sm:text-sm focus:outline-none focus:border-[var(--tg-accent)] transition"
-              />
-            </div>
+              Sign In
+            </button>
+            <button
+              type="button"
+              disabled={!systemState.registrationOpen}
+              onClick={() => {
+                setMode('signup');
+                setError(null);
+              }}
+              className={`relative z-10 py-2 rounded-lg text-xs font-semibold transition cursor-pointer disabled:opacity-40 ${
+                mode === 'signup'
+                  ? 'text-white'
+                  : 'text-[var(--tg-muted)] hover:text-[var(--tg-text)]'
+              }`}
+            >
+              {mode === 'signup' && (
+                <motion.span
+                  layoutId="authTabPill"
+                  transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                  className="absolute inset-0 rounded-lg bg-[var(--tg-accent)] shadow -z-10"
+                />
+              )}
+              {systemState.registrationOpen ? 'Create Account' : 'Signups Closed'}
+            </button>
           </div>
 
-          {mode === 'signup' && (
+          <form onSubmit={handleSubmit} className="space-y-3.5">
             <div>
-              <label className="block text-[11px] font-medium text-[var(--tg-muted)] mb-1">
-                Display Name
-              </label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-[11px] font-medium text-[var(--tg-muted)]">Username</label>
+                {mode === 'signup' && (
+                  <span className="text-[10px] font-medium text-amber-500 dark:text-amber-400">
+                    Permanently locked
+                  </span>
+                )}
+              </div>
               <div className="relative">
-                <UserCheck className="w-4 h-4 text-[var(--tg-muted)] absolute left-3.5 top-3" />
+                <span className="absolute left-3.5 top-2.5 text-sm text-[var(--tg-muted)]">@</span>
                 <input
                   type="text"
-                  value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
-                  placeholder="Cipher Ghost"
-                  maxLength={40}
+                  value={username}
+                  onChange={(e) =>
+                    setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ''))
+                  }
+                  placeholder="ghost_operator"
+                  maxLength={24}
                   required
-                  className="w-full pl-10 pr-4 py-2.5 rounded-2xl bg-[var(--tg-surface)] border border-[var(--tg-border)] text-[16px] sm:text-sm focus:outline-none focus:border-[var(--tg-accent)] transition"
+                  className="w-full pl-8 pr-4 py-2.5 rounded-xl bg-[var(--tg-surface)] border border-[var(--tg-border)] text-[16px] sm:text-sm focus:outline-none focus:border-[var(--tg-accent)] transition"
                 />
               </div>
             </div>
-          )}
 
-          <div>
-            <label className="block text-[11px] font-medium text-[var(--tg-muted)] mb-1">
-              Password <span className="text-[10px] opacity-80">(min 10 chars)</span>
-            </label>
-            <div className="relative">
-              <Lock className="w-4 h-4 text-[var(--tg-muted)] absolute left-3.5 top-3" />
-              <input
-                type={showPass ? 'text' : 'password'}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••••••"
-                minLength={10}
-                required
-                className="w-full pl-10 pr-10 py-2.5 rounded-2xl bg-[var(--tg-surface)] border border-[var(--tg-border)] text-[16px] sm:text-sm focus:outline-none focus:border-[var(--tg-accent)] transition"
-              />
-              <button
-                type="button"
-                onClick={() => setShowPass((v) => !v)}
-                className="absolute right-3 top-3 text-[var(--tg-muted)] hover:text-[var(--tg-text)] cursor-pointer"
-              >
-                {showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
-            </div>
-            {mode === 'signup' && password.length > 0 && (
-              <div className="mt-2 flex items-center gap-2">
-                <div className="flex-1 h-1.5 rounded-full bg-white/10 overflow-hidden">
-                  <div
-                    className={`h-full transition-all duration-300 ${
-                      password.length < 10
-                        ? 'w-1/3 bg-rose-500'
-                        : password.length < 14
-                        ? 'w-2/3 bg-amber-400'
-                        : 'w-full bg-emerald-400'
-                    }`}
+            {mode === 'signup' && (
+              <div>
+                <label className="block text-[11px] font-medium text-[var(--tg-muted)] mb-1">
+                  Display Name
+                </label>
+                <div className="relative">
+                  <UserCheck className="w-4 h-4 text-[var(--tg-muted)] absolute left-3.5 top-3" />
+                  <input
+                    type="text"
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                    placeholder="Cipher Ghost"
+                    maxLength={40}
+                    required
+                    className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[var(--tg-surface)] border border-[var(--tg-border)] text-[16px] sm:text-sm focus:outline-none focus:border-[var(--tg-accent)] transition"
                   />
                 </div>
-                <span className="text-[10px] font-semibold text-[var(--tg-muted)]">
-                  {password.length < 10
-                    ? 'Too short'
-                    : password.length < 14
-                    ? 'Good'
-                    : 'Strong'}
-                </span>
               </div>
             )}
-          </div>
 
-          {error && (
-            <div className="flex items-start gap-2 text-xs text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-xl p-3">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{error}</span>
+            <div>
+              <label className="block text-[11px] font-medium text-[var(--tg-muted)] mb-1">
+                Password <span className="text-[10px] opacity-80">(min 10 chars)</span>
+              </label>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-[var(--tg-muted)] absolute left-3.5 top-3" />
+                <input
+                  type={showPass ? 'text' : 'password'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••••••"
+                  minLength={10}
+                  required
+                  className="w-full pl-10 pr-10 py-2.5 rounded-xl bg-[var(--tg-surface)] border border-[var(--tg-border)] text-[16px] sm:text-sm focus:outline-none focus:border-[var(--tg-accent)] transition"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPass((v) => !v)}
+                  className="absolute right-3 top-3 text-[var(--tg-muted)] hover:text-[var(--tg-text)] cursor-pointer"
+                >
+                  {showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              {mode === 'signup' && password.length > 0 && (
+                <div className="mt-2 flex items-center gap-2">
+                  <div className="flex-1 h-1.5 rounded-full bg-black/10 dark:bg-white/10 overflow-hidden">
+                    <div
+                      className={`h-full transition-all duration-300 ${
+                        password.length < 10
+                          ? 'w-1/3 bg-rose-500'
+                          : password.length < 14
+                          ? 'w-2/3 bg-amber-400'
+                          : 'w-full bg-emerald-500'
+                      }`}
+                    />
+                  </div>
+                  <span className="text-[10px] font-semibold text-[var(--tg-muted)]">
+                    {password.length < 10
+                      ? 'Too short'
+                      : password.length < 14
+                      ? 'Good'
+                      : 'Strong'}
+                  </span>
+                </div>
+              )}
             </div>
-          )}
 
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full py-3 rounded-2xl bg-[var(--tg-accent)] hover:bg-[var(--tg-accent-hover)] text-white text-sm font-semibold shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] transition active:scale-[0.99] flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer mt-2"
-          >
-            {loading ? (
-              <>
-                <Sparkles className="w-4 h-4 animate-spin" />
-                {mode === 'signup' ? 'Generating X25519 + Ed25519 Keys...' : 'Unlocking Vault...'}
-              </>
-            ) : mode === 'signup' ? (
-              'Generate Keys & Join Anonymously'
-            ) : (
-              'Sign In & Decrypt Keys'
+            {error && (
+              <div className="flex items-start gap-2 text-xs text-rose-500 dark:text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-xl p-3">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{error}</span>
+              </div>
             )}
-          </button>
-        </form>
 
-        {/* Compact Bottom Security Strip */}
-        <div className="grid grid-cols-3 gap-2 mt-6 pt-5 border-t border-[var(--tg-border)] text-center">
-          <div className="flex flex-col items-center gap-1">
-            <ShieldCheck className="w-4 h-4 text-emerald-400" />
-            <span className="text-[10px] font-medium text-[var(--tg-muted)]">Zero-PII Auth</span>
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full py-3 rounded-xl bg-[var(--tg-accent)] hover:bg-[var(--tg-accent-hover)] text-white text-sm font-semibold transition active:scale-[0.99] flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer mt-2 shadow-[0_4px_14px_rgba(51,144,236,0.3)]"
+            >
+              {loading ? (
+                <>
+                  <Sparkles className="w-4 h-4 animate-spin" />
+                  {mode === 'signup'
+                    ? 'Generating X25519 + Ed25519 Keys...'
+                    : 'Unlocking Vault...'}
+                </>
+              ) : mode === 'signup' ? (
+                'Next — Create Encrypted Account'
+              ) : (
+                'Next — Unlock & Sign In'
+              )}
+            </button>
+          </form>
+
+          {/* Compact Bottom Security Strip */}
+          <div className="grid grid-cols-3 gap-2 mt-6 pt-5 border-t border-[var(--tg-border)] text-center">
+            <div className="flex flex-col items-center gap-1">
+              <ShieldCheck className="w-4 h-4 text-emerald-500" />
+              <span className="text-[10px] font-medium text-[var(--tg-muted)]">Zero-PII Auth</span>
+            </div>
+            <div className="flex flex-col items-center gap-1">
+              <Flame className="w-4 h-4 text-amber-500" />
+              <span className="text-[10px] font-medium text-[var(--tg-muted)]">36h Auto-Wipe</span>
+            </div>
+            <div className="flex flex-col items-center gap-1">
+              <Phone className="w-4 h-4 text-[var(--tg-accent)]" />
+              <span className="text-[10px] font-medium text-[var(--tg-muted)]">E2EE Calls</span>
+            </div>
           </div>
-          <div className="flex flex-col items-center gap-1">
-            <Flame className="w-4 h-4 text-amber-400" />
-            <span className="text-[10px] font-medium text-[var(--tg-muted)]">36h Auto-Wipe</span>
-          </div>
-          <div className="flex flex-col items-center gap-1">
-            <Phone className="w-4 h-4 text-sky-400" />
-            <span className="text-[10px] font-medium text-[var(--tg-muted)]">E2EE Calls</span>
-          </div>
-        </div>
-      </motion.div>
+        </motion.div>
+      </div>
     </div>
   );
 };

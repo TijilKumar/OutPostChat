@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
 import {
   Check,
   CheckCheck,
   Clock,
+  Copy,
   CornerUpLeft,
   Download,
   Edit3,
@@ -41,12 +43,23 @@ interface MessageBubbleProps {
   onMentionClick?: (username: string) => void;
 }
 
+const WAVEFORM_BARS = [
+  32, 58, 86, 44, 78, 52, 95, 40, 72, 48, 88, 62, 38, 74, 54, 90, 42, 68, 50, 82, 46, 64,
+];
+
 function formatTime(iso: string): string {
   try {
     return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   } catch {
     return '';
   }
+}
+
+function formatAudioSec(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}:${String(rem).padStart(2, '0')}`;
 }
 
 function renderTextWithMentions(
@@ -117,7 +130,7 @@ export function renderSafeText(
   const urlRegex = /(https?:\/\/[^\s<>"']+)/g;
   const parts = text.split(urlRegex);
   const mentionClass = options?.isOwn
-    ? 'inline text-[#166534] dark:text-[#7CC4FF] font-semibold hover:underline cursor-pointer'
+    ? 'inline text-[#1D6D34] dark:text-[#7CC4FF] font-semibold hover:underline cursor-pointer'
     : 'inline text-[var(--tg-accent)] font-semibold hover:underline cursor-pointer';
 
   return parts.map((part, idx) => {
@@ -131,7 +144,7 @@ export function renderSafeText(
               href={parsed.toString()}
               target="_blank"
               rel="noopener noreferrer nofollow"
-              className="underline decoration-sky-300/60 hover:text-sky-300 break-all"
+              className="underline text-[#1D6D34] dark:text-[#7CC4FF] decoration-current/50 hover:opacity-80 break-all"
             >
               {part}
             </a>
@@ -176,10 +189,14 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   onMentionClick,
 }) => {
   const currentUserId = useAppStore((s) => s.user?.id);
+  const pushToast = useAppStore((s) => s.pushToast);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [menuBelow, setMenuBelow] = useState(false);
   const [mediaUrl, setMediaUrl] = useState<string | null>(null);
   const [mediaLoading, setMediaLoading] = useState(false);
   const [audioPlaying, setAudioPlaying] = useState(false);
+  const [audioProgress, setAudioProgress] = useState(0);
+  const [audioCurrentSec, setAudioCurrentSec] = useState(0);
   const [playbackRate, setPlaybackRate] = useState<1 | 1.5 | 2>(1);
   const bubbleRef = useRef<HTMLDivElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -194,11 +211,16 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
         setMenuOpen(false);
       }
     };
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
     document.addEventListener('mousedown', closeOnOutside);
     document.addEventListener('touchstart', closeOnOutside, { passive: true });
+    window.addEventListener('keydown', onEsc);
     return () => {
       document.removeEventListener('mousedown', closeOnOutside);
       document.removeEventListener('touchstart', closeOnOutside);
+      window.removeEventListener('keydown', onEsc);
     };
   }, [menuOpen]);
 
@@ -296,9 +318,20 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   const toggleVoicePlay = () => {
     if (!mediaUrl) return;
     if (!audioRef.current) {
-      audioRef.current = new Audio(mediaUrl);
-      audioRef.current.playbackRate = playbackRate;
-      audioRef.current.onended = () => setAudioPlaying(false);
+      const audio = new Audio(mediaUrl);
+      audio.playbackRate = playbackRate;
+      audio.ontimeupdate = () => {
+        setAudioCurrentSec(audio.currentTime);
+        if (audio.duration && Number.isFinite(audio.duration)) {
+          setAudioProgress(audio.currentTime / audio.duration);
+        }
+      };
+      audio.onended = () => {
+        setAudioPlaying(false);
+        setAudioProgress(0);
+        setAudioCurrentSec(0);
+      };
+      audioRef.current = audio;
     }
     if (audioPlaying) {
       audioRef.current.pause();
@@ -314,6 +347,22 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
     const next: 1 | 1.5 | 2 = playbackRate === 1 ? 1.5 : playbackRate === 1.5 ? 2 : 1;
     setPlaybackRate(next);
     if (audioRef.current) audioRef.current.playbackRate = next;
+  };
+
+  const openContextMenuSmart = () => {
+    if (isBotMsg) return;
+    if (bubbleRef.current) {
+      const rect = bubbleRef.current.getBoundingClientRect();
+      setMenuBelow(rect.top < 270);
+    }
+    setMenuOpen((v) => !v);
+  };
+
+  const handleCopyText = () => {
+    if (!payload?.text) return;
+    void navigator.clipboard.writeText(payload.text).then(() => {
+      pushToast('Copied message text', 'success');
+    });
   };
 
   const reactionCounts = Object.values(message.reactions ?? {}).reduce<Record<string, number>>(
@@ -343,16 +392,16 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
 
   const metaBadge = (
     <span
-      className={`inline-flex items-center gap-1 text-[10.5px] leading-none select-none ${
+      className={`inline-flex items-center gap-1 text-[10.5px] leading-none select-none tabular-nums ${
         isBorderless
-          ? 'px-2 py-0.5 rounded-full bg-black/50 text-white'
+          ? 'px-2 py-0.5 rounded-full bg-black/45 text-white backdrop-blur-sm'
           : isOwn
-          ? 'text-white/70 dark:text-[#8FB4D8]'
+          ? 'text-[var(--tg-bubble-out-meta)]'
           : 'text-[var(--tg-muted)]'
       }`}
     >
       {payload?.viewOnce && (
-        <span title="View-Once" className="text-amber-400 inline-flex items-center">
+        <span title="View-Once" className="text-amber-500 dark:text-amber-400 inline-flex items-center">
           <Flame className="w-2.5 h-2.5" />
         </span>
       )}
@@ -365,7 +414,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
       <span>{formatTime(message.createdAt)}</span>
       {isOwn && (
         <span className="inline-flex items-center">
-          {message.status === 'sending' && <Clock className="w-3 h-3 opacity-60" />}
+          {message.status === 'sending' && <Clock className="w-3 h-3 opacity-65" />}
           {message.status === 'sent' && <Check className="w-3.5 h-3.5" />}
           {message.status === 'delivered' && <CheckCheck className="w-3.5 h-3.5" />}
           {message.status === 'read' && (
@@ -374,6 +423,88 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
         </span>
       )}
     </span>
+  );
+
+  const actionItems = (
+    <>
+      <button
+        type="button"
+        onClick={() => {
+          onReply(message);
+          setMenuOpen(false);
+        }}
+        className="w-full flex items-center gap-2.5 px-3 py-2 sm:py-1.5 rounded-lg text-[13px] sm:text-xs font-medium hover:bg-[var(--tg-surface)] active:bg-[var(--tg-surface)] cursor-pointer"
+      >
+        <CornerUpLeft className="w-3.5 h-3.5 text-[var(--tg-accent)]" /> Reply
+      </button>
+      {payload?.text && (
+        <button
+          type="button"
+          onClick={() => {
+            handleCopyText();
+            setMenuOpen(false);
+          }}
+          className="w-full flex items-center gap-2.5 px-3 py-2 sm:py-1.5 rounded-lg text-[13px] sm:text-xs font-medium hover:bg-[var(--tg-surface)] active:bg-[var(--tg-surface)] cursor-pointer"
+        >
+          <Copy className="w-3.5 h-3.5 text-[var(--tg-muted)]" /> Copy Text
+        </button>
+      )}
+      <button
+        type="button"
+        onClick={() => {
+          onForward(message);
+          setMenuOpen(false);
+        }}
+        className="w-full flex items-center gap-2.5 px-3 py-2 sm:py-1.5 rounded-lg text-[13px] sm:text-xs font-medium hover:bg-[var(--tg-surface)] active:bg-[var(--tg-surface)] cursor-pointer"
+      >
+        <Forward className="w-3.5 h-3.5 text-[var(--tg-muted)]" /> Forward
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          onPin(message);
+          setMenuOpen(false);
+        }}
+        className="w-full flex items-center gap-2.5 px-3 py-2 sm:py-1.5 rounded-lg text-[13px] sm:text-xs font-medium hover:bg-[var(--tg-surface)] active:bg-[var(--tg-surface)] cursor-pointer"
+      >
+        <Pin className="w-3.5 h-3.5 text-[var(--tg-muted)]" /> Pin in Chat
+      </button>
+      {isOwn && payload?.kind === 'text' && (
+        <button
+          type="button"
+          onClick={() => {
+            onEdit(message);
+            setMenuOpen(false);
+          }}
+          className="w-full flex items-center gap-2.5 px-3 py-2 sm:py-1.5 rounded-lg text-[13px] sm:text-xs font-medium hover:bg-[var(--tg-surface)] active:bg-[var(--tg-surface)] cursor-pointer"
+        >
+          <Edit3 className="w-3.5 h-3.5 text-[var(--tg-muted)]" /> Edit
+        </button>
+      )}
+      <div className="my-1 border-t border-[var(--tg-border)]" />
+      <button
+        type="button"
+        onClick={() => {
+          onDelete(message, 'me');
+          setMenuOpen(false);
+        }}
+        className="w-full flex items-center gap-2.5 px-3 py-2 sm:py-1.5 rounded-lg text-[13px] sm:text-xs font-medium hover:bg-[var(--tg-surface)] text-amber-500 dark:text-amber-400 cursor-pointer"
+      >
+        <Trash2 className="w-3.5 h-3.5" /> Delete for Me
+      </button>
+      {isOwn && (
+        <button
+          type="button"
+          onClick={() => {
+            onDelete(message, 'everyone');
+            setMenuOpen(false);
+          }}
+          className="w-full flex items-center gap-2.5 px-3 py-2 sm:py-1.5 rounded-lg text-[13px] sm:text-xs font-medium hover:bg-rose-500/15 text-rose-500 dark:text-rose-400 cursor-pointer"
+        >
+          <Trash2 className="w-3.5 h-3.5" /> Delete for Everyone
+        </button>
+      )}
+    </>
   );
 
   return (
@@ -389,8 +520,8 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
         const t = e.touches[0];
         const dx = t.clientX - touchStartRef.current.x;
         const dy = Math.abs(t.clientY - touchStartRef.current.y);
-        if (dx > 10 && dx > dy * 1.4) {
-          setSwipeX(Math.min(56, dx));
+        if (dx > 12 && dx > dy * 1.4) {
+          setSwipeX(Math.min(60, dx));
         }
       }}
       onTouchEnd={() => {
@@ -402,162 +533,154 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
       }}
       style={swipeX > 0 ? { transform: `translate3d(${swipeX}px, 0, 0)` } : undefined}
       className={`group relative flex items-end gap-1.5 rounded-xl transition-transform duration-150 ease-out ${
-        isHighlighted ? 'bg-[var(--tg-accent)]/20 py-1 px-1' : ''
-      } ${isOwn ? 'justify-end' : 'justify-start'} ${isGroupEnd ? 'mb-2' : 'mb-[3px]'}`}
+        isHighlighted ? 'bg-[var(--tg-accent)]/20 py-1 px-1.5' : ''
+      } ${isOwn ? 'justify-end' : 'justify-start'} ${isGroupEnd ? 'mb-2.5' : 'mb-[3px]'}`}
     >
-      {swipeX > 16 && (
-        <div className="pointer-events-none absolute -left-7 top-1/2 -translate-y-1/2">
-          <CornerUpLeft className="w-4 h-4 text-[var(--tg-accent)]" />
+      {swipeX > 14 && (
+        <div
+          style={{
+            transform: `translateY(-50%) scale(${Math.min(1, 0.5 + swipeX / 75)})`,
+            opacity: Math.min(1, swipeX / 36),
+          }}
+          className="pointer-events-none absolute -left-8 top-1/2 w-7 h-7 rounded-full bg-black/35 backdrop-blur-sm text-white flex items-center justify-center"
+        >
+          <CornerUpLeft className="w-3.5 h-3.5" />
         </div>
       )}
 
       <div
         ref={bubbleRef}
-        className={`relative max-w-[84%] sm:max-w-[68%] flex flex-col ${
+        className={`relative max-w-[85%] sm:max-w-[68%] flex flex-col ${
           isOwn ? 'items-end' : 'items-start'
         }`}
       >
-        {/* Desktop Hover Actions */}
+        {/* Desktop Hover Quick-Actions Pill */}
         {!isBotMsg && (
           <div
-            className={`hidden sm:flex absolute top-1 z-10 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition items-center gap-1 ${
-              isOwn ? '-left-16' : '-right-16'
+            className={`hidden sm:flex absolute bottom-1 z-10 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-150 items-center gap-1 ${
+              isOwn ? '-left-[68px]' : '-right-[68px]'
             }`}
           >
             <button
               type="button"
               onClick={() => onReply(message)}
               title="Reply"
-              className="p-1.5 rounded-full bg-[var(--tg-sidebar)] border border-[var(--tg-border)] shadow hover:text-[var(--tg-accent)] cursor-pointer"
+              className="p-1.5 rounded-full bg-[var(--tg-sidebar)]/95 border border-[var(--tg-border)] shadow-md text-[var(--tg-muted)] hover:text-[var(--tg-accent)] cursor-pointer transition"
             >
               <CornerUpLeft className="w-3.5 h-3.5" />
             </button>
             <button
               type="button"
-              onClick={() => setMenuOpen((v) => !v)}
-              title="Actions & Reactions"
-              className="p-1.5 rounded-full bg-[var(--tg-sidebar)] border border-[var(--tg-border)] shadow hover:text-[var(--tg-accent)] cursor-pointer"
+              onClick={openContextMenuSmart}
+              title="Reactions & More"
+              className="p-1.5 rounded-full bg-[var(--tg-sidebar)]/95 border border-[var(--tg-border)] shadow-md text-[var(--tg-muted)] hover:text-[var(--tg-accent)] cursor-pointer transition"
             >
               <SmilePlus className="w-3.5 h-3.5" />
             </button>
           </div>
         )}
 
-        {/* Context & Reaction Menu */}
-        {menuOpen && !isBotMsg && (
-          <div
-            onMouseLeave={() => setMenuOpen(false)}
-            className={`absolute bottom-full mb-1.5 z-30 rounded-2xl bg-[var(--tg-sidebar)]/95 backdrop-blur-xl border border-[var(--tg-border)] shadow-[0_14px_40px_rgba(0,0,0,0.45)] p-1.5 min-w-[220px] ${
-              isOwn ? 'right-0' : 'left-0'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-1 px-1.5 py-1.5 mb-1 border-b border-[var(--tg-border)]">
-              {REACTION_EMOJIS.map((em) => (
-                <button
-                  key={em}
-                  type="button"
-                  onClick={() => {
-                    onReact(message, em);
-                    setMenuOpen(false);
-                  }}
-                  className={`text-base hover:scale-125 active:scale-95 transition-transform cursor-pointer w-7 h-7 flex items-center justify-center rounded-full ${
-                    myReaction === em ? 'bg-[var(--tg-accent)]/25 ring-1 ring-[var(--tg-accent)]/50' : 'hover:bg-[var(--tg-surface)]'
-                  }`}
-                >
-                  {em}
-                </button>
-              ))}
+        {/* Desktop Floating Context & Reaction Menu */}
+        <AnimatePresence>
+          {menuOpen && !isBotMsg && (
+            <motion.div
+              initial={{ opacity: 0, scale: 0.94, y: menuBelow ? -6 : 6 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.94, y: menuBelow ? -6 : 6 }}
+              transition={{ duration: 0.12 }}
+              onMouseLeave={() => setMenuOpen(false)}
+              className={`hidden sm:block absolute z-30 rounded-2xl bg-[var(--tg-sidebar)]/95 backdrop-blur-xl border border-[var(--tg-border)] shadow-[0_14px_40px_rgba(0,0,0,0.38)] p-1.5 min-w-[230px] ${
+                menuBelow ? 'top-full mt-1.5' : 'bottom-full mb-1.5'
+              } ${isOwn ? 'right-0' : 'left-0'}`}
+            >
+              <div className="flex items-center justify-between gap-1 px-1.5 py-1.5 mb-1 border-b border-[var(--tg-border)]">
+                {REACTION_EMOJIS.map((em) => (
+                  <button
+                    key={em}
+                    type="button"
+                    onClick={() => {
+                      onReact(message, em);
+                      setMenuOpen(false);
+                    }}
+                    className={`text-base hover:scale-125 active:scale-95 transition-transform cursor-pointer w-7 h-7 flex items-center justify-center rounded-full ${
+                      myReaction === em
+                        ? 'bg-[var(--tg-accent)]/25 ring-1 ring-[var(--tg-accent)]/50'
+                        : 'hover:bg-[var(--tg-surface)]'
+                    }`}
+                  >
+                    {em}
+                  </button>
+                ))}
+              </div>
+              {actionItems}
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Mobile Bottom Sheet Context + Reaction Bar (Never clipped!) */}
+        <AnimatePresence>
+          {menuOpen && !isBotMsg && (
+            <div
+              onClick={() => setMenuOpen(false)}
+              className="sm:hidden fixed inset-0 z-50 bg-black/50 backdrop-blur-[2px] flex items-end"
+            >
+              <motion.div
+                onClick={(e) => e.stopPropagation()}
+                initial={{ y: '100%' }}
+                animate={{ y: 0 }}
+                exit={{ y: '100%' }}
+                transition={{ type: 'spring', damping: 30, stiffness: 350 }}
+                className="w-full rounded-t-3xl bg-[var(--tg-sidebar)] border-t border-[var(--tg-border)] p-4 pb-safe shadow-2xl"
+              >
+                <div className="w-10 h-1 rounded-full bg-[var(--tg-muted)]/30 mx-auto mb-3" />
+                <div className="flex items-center justify-between gap-1 px-2 py-2 mb-3 rounded-2xl bg-[var(--tg-surface)]">
+                  {REACTION_EMOJIS.map((em) => (
+                    <button
+                      key={em}
+                      type="button"
+                      onClick={() => {
+                        onReact(message, em);
+                        setMenuOpen(false);
+                      }}
+                      className={`text-xl active:scale-125 transition-transform cursor-pointer w-9 h-9 flex items-center justify-center rounded-full ${
+                        myReaction === em
+                          ? 'bg-[var(--tg-accent)]/25 ring-1 ring-[var(--tg-accent)]'
+                          : ''
+                      }`}
+                    >
+                      {em}
+                    </button>
+                  ))}
+                </div>
+                <div className="space-y-0.5">{actionItems}</div>
+              </motion.div>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                onReply(message);
-                setMenuOpen(false);
-              }}
-              className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs hover:bg-[var(--tg-surface)] cursor-pointer"
-            >
-              <CornerUpLeft className="w-3.5 h-3.5" /> Reply
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onForward(message);
-                setMenuOpen(false);
-              }}
-              className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs hover:bg-[var(--tg-surface)] cursor-pointer"
-            >
-              <Forward className="w-3.5 h-3.5" /> Forward
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onPin(message);
-                setMenuOpen(false);
-              }}
-              className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs hover:bg-[var(--tg-surface)] cursor-pointer"
-            >
-              <Pin className="w-3.5 h-3.5" /> Pin in Chat
-            </button>
-            {isOwn && payload?.kind === 'text' && (
-              <button
-                type="button"
-                onClick={() => {
-                  onEdit(message);
-                  setMenuOpen(false);
-                }}
-                className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs hover:bg-[var(--tg-surface)] cursor-pointer"
-              >
-                <Edit3 className="w-3.5 h-3.5" /> Edit
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                onDelete(message, 'me');
-                setMenuOpen(false);
-              }}
-              className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs hover:bg-[var(--tg-surface)] text-amber-400 cursor-pointer"
-            >
-              <Trash2 className="w-3.5 h-3.5" /> Delete for Me
-            </button>
-            {isOwn && (
-              <button
-                type="button"
-                onClick={() => {
-                  onDelete(message, 'everyone');
-                  setMenuOpen(false);
-                }}
-                className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs hover:bg-rose-500/15 text-rose-400 cursor-pointer"
-              >
-                <Trash2 className="w-3.5 h-3.5" /> Delete for Everyone
-              </button>
-            )}
-          </div>
-        )}
+          )}
+        </AnimatePresence>
 
         {/* Authentic Telegram Grouped Bubble */}
         <div
           onClick={(e) => {
             if ((e.target as HTMLElement).closest('a, button, img, video')) return;
-            setMenuOpen((v) => !v);
+            openContextMenuSmart();
           }}
           onContextMenu={(e) => {
             e.preventDefault();
-            setMenuOpen((v) => !v);
+            openContextMenuSmart();
           }}
           className={`relative transition-colors ${
             isBorderless
               ? 'p-1 bg-transparent rounded-2xl'
               : isOwn
-              ? `px-3 py-1.5 tg-bubble-out rounded-[18px] ${
-                  !isGroupStart ? 'rounded-tr-[6px]' : ''
-                } ${!isGroupEnd ? 'rounded-br-[6px]' : 'rounded-br-[2px]'}`
-              : `px-3 py-1.5 bg-[var(--tg-bubble-in)] border border-[var(--tg-border)] rounded-[18px] ${
-                  !isGroupStart ? 'rounded-tl-[6px]' : ''
-                } ${!isGroupEnd ? 'rounded-bl-[6px]' : 'rounded-bl-[2px]'}`
-          } shadow-[0_1px_2px_rgba(0,0,0,0.18)]`}
+              ? `px-3 py-1.5 tg-bubble-out rounded-[17px] ${
+                  !isGroupStart ? 'rounded-tr-[5px]' : ''
+                } ${!isGroupEnd ? 'rounded-br-[5px]' : 'rounded-br-[3px]'}`
+              : `px-3 py-1.5 tg-bubble-in rounded-[17px] ${
+                  !isGroupStart ? 'rounded-tl-[5px]' : ''
+                } ${!isGroupEnd ? 'rounded-bl-[5px]' : 'rounded-bl-[3px]'}`
+          }`}
         >
-          {/* Telegram Bubble Corner Tail */}
+          {/* Seamless Telegram Curved Bubble Tail */}
           {!isBorderless && isGroupEnd && (
             <svg
               viewBox="0 0 11 20"
@@ -578,29 +701,33 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
 
           {/* Forwarded Label */}
           {payload?.forwardedFrom && (
-            <div className="text-[11px] font-medium italic text-[var(--tg-accent)] mb-1 flex items-center gap-1">
+            <div className="text-[11.5px] font-medium italic text-[var(--tg-accent)] mb-1 flex items-center gap-1">
               <Forward className="w-3 h-3" /> Forwarded from {payload.forwardedFrom}
             </div>
           )}
 
-          {/* Reply Quote (clickable to jump to original message) */}
+          {/* Telegram Reply Quote Box */}
           {payload?.replyPreview && (
             <button
               type="button"
               onClick={() => payload.replyToId && onJumpToMessage(payload.replyToId)}
-              className="mb-1.5 pl-2.5 pr-2 py-1 rounded-lg bg-black/15 hover:bg-black/25 border-l-2 border-[var(--tg-accent)] text-[11px] text-left w-full cursor-pointer transition"
+              className={`mb-1.5 pl-2.5 pr-2.5 py-1 rounded-lg border-l-[3px] border-[var(--tg-accent)] text-[11.5px] text-left w-full cursor-pointer transition ${
+                isOwn
+                  ? 'bg-[#4FAE4E]/15 hover:bg-[#4FAE4E]/22 dark:bg-black/20 dark:hover:bg-black/30'
+                  : 'bg-[var(--tg-accent)]/10 hover:bg-[var(--tg-accent)]/18'
+              }`}
             >
               <div className="font-semibold text-[var(--tg-accent)]">
                 @{payload.replyPreview.senderUsername}
               </div>
-              <div className="text-[var(--tg-muted)] truncate max-w-[230px]">
+              <div className="opacity-80 truncate max-w-[240px]">
                 {payload.replyPreview.snippet}
               </div>
             </button>
           )}
 
           {message.decryptionError ? (
-            <div className="flex items-center gap-2 text-xs text-rose-400 py-1">
+            <div className="flex items-center gap-2 text-xs text-rose-500 dark:text-rose-400 py-1">
               <ShieldAlert className="w-4 h-4 shrink-0" />
               <span>{message.decryptionError}</span>
             </div>
@@ -610,7 +737,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
             </div>
           ) : (
             <>
-              {/* Fetched Animated Sticker */}
+              {/* Animated Sticker */}
               {payload.kind === 'sticker' && tenorStickerUrl && (
                 <img
                   src={tenorStickerUrl}
@@ -621,10 +748,10 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
                 />
               )}
 
-              {/* Fetched Animated GIF */}
+              {/* Animated GIF */}
               {payload.kind === 'gif' && tenorGifUrl && (
                 <div className="relative mb-1 rounded-xl overflow-hidden">
-                  <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/55 text-[9px] font-bold tracking-widest text-white">
+                  <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/55 backdrop-blur-sm text-[9px] font-bold tracking-widest text-white">
                     GIF
                   </span>
                   <img
@@ -654,10 +781,10 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
                       draggable={false}
                       onContextMenu={(e) => e.preventDefault()}
                       onClick={() => onOpenLightbox(mediaUrl, mediaMeta?.fileName ?? 'Image')}
-                      className="max-h-72 max-w-full rounded-xl object-cover cursor-zoom-in border border-white/10"
+                      className="max-h-72 max-w-full rounded-xl object-cover cursor-zoom-in"
                     />
                   ) : (
-                    <div className="w-52 h-36 rounded-xl bg-black/20 flex items-center justify-center text-xs text-[var(--tg-muted)]">
+                    <div className="w-52 h-36 rounded-xl bg-black/15 flex items-center justify-center text-xs text-[var(--tg-muted)]">
                       {mediaLoading ? 'Decrypting AES-256 image...' : 'Image unavailable'}
                     </div>
                   )}
@@ -673,47 +800,78 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
                       controls
                       controlsList="nodownload"
                       onContextMenu={(e) => e.preventDefault()}
-                      className="max-h-72 max-w-full rounded-xl border border-white/10"
+                      className="max-h-72 max-w-full rounded-xl"
                     />
                   ) : (
-                    <div className="w-56 h-36 rounded-xl bg-black/20 flex items-center justify-center text-xs text-[var(--tg-muted)]">
+                    <div className="w-56 h-36 rounded-xl bg-black/15 flex items-center justify-center text-xs text-[var(--tg-muted)]">
                       {mediaLoading ? 'Decrypting video...' : 'Video unavailable'}
                     </div>
                   )}
                 </div>
               )}
 
-              {/* Encrypted Voice Note with 1x/1.5x/2x Speed Toggle */}
+              {/* Interactive Telegram Voice Note Waveform */}
               {payload.kind === 'voice' && (
-                <div className="flex items-center gap-2.5 min-w-[220px] py-1">
+                <div className="flex items-center gap-2.5 min-w-[225px] py-1">
                   <button
                     type="button"
                     disabled={!mediaUrl}
                     onClick={toggleVoicePlay}
-                    className="w-10 h-10 rounded-full bg-[var(--tg-accent)] text-white flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-50"
+                    className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-50 transition active:scale-95 ${
+                      isOwn
+                        ? 'bg-[#4FAE4E] dark:bg-[#4EA4F6] text-white'
+                        : 'bg-[var(--tg-accent)] text-white'
+                    }`}
                   >
-                    {audioPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
+                    {audioPlaying ? (
+                      <Pause className="w-4 h-4 fill-current" />
+                    ) : (
+                      <Play className="w-4 h-4 fill-current ml-0.5" />
+                    )}
                   </button>
                   <div className="flex-1">
-                    <div className="flex items-end gap-0.5 h-5">
-                      {[35, 65, 90, 45, 80, 55, 95, 40, 75, 50, 85, 60, 40, 70].map((h, i) => (
-                        <span
-                          key={i}
-                          className={`w-1 rounded-full transition-all ${
-                            audioPlaying ? 'bg-sky-300 animate-pulse' : 'bg-[var(--tg-accent)]/70'
-                          }`}
-                          style={{ height: `${h}%` }}
-                        />
-                      ))}
+                    <div className="flex items-end gap-[2.5px] h-5">
+                      {WAVEFORM_BARS.map((h, i) => {
+                        const barPct = (i + 1) / WAVEFORM_BARS.length;
+                        const activeBar = audioPlaying && audioProgress >= barPct - 0.04;
+                        return (
+                          <span
+                            key={i}
+                            className={`w-[3px] rounded-full transition-colors duration-150 ${
+                              activeBar
+                                ? isOwn
+                                  ? 'bg-[#4FAE4E] dark:bg-[#7CC4FF]'
+                                  : 'bg-[var(--tg-accent)]'
+                                : isOwn
+                                ? 'bg-[#4FAE4E]/35 dark:bg-white/30'
+                                : 'bg-[var(--tg-accent)]/30'
+                            }`}
+                            style={{ height: `${h}%` }}
+                          />
+                        );
+                      })}
                     </div>
-                    <div className="text-[10px] text-[var(--tg-muted)] mt-1">
-                      {mediaMeta?.durationSec ? `${mediaMeta.durationSec}s` : 'Voice'} • E2EE
+                    <div
+                      className={`text-[10.5px] mt-1 tabular-nums ${
+                        isOwn ? 'text-[var(--tg-bubble-out-meta)]' : 'text-[var(--tg-muted)]'
+                      }`}
+                    >
+                      {audioPlaying
+                        ? formatAudioSec(audioCurrentSec)
+                        : mediaMeta?.durationSec
+                        ? formatAudioSec(mediaMeta.durationSec)
+                        : '0:00'}{' '}
+                      • E2EE
                     </div>
                   </div>
                   <button
                     type="button"
                     onClick={cycleVoiceSpeed}
-                    className="px-2 py-0.5 rounded-full bg-black/20 hover:bg-black/35 text-[10px] font-bold cursor-pointer"
+                    className={`px-2 py-0.5 rounded-full text-[10.5px] font-bold cursor-pointer transition ${
+                      isOwn
+                        ? 'bg-black/10 dark:bg-white/15 hover:bg-black/20'
+                        : 'bg-[var(--tg-surface)] hover:bg-[var(--tg-surface-hover)]'
+                    }`}
                     title="Playback speed"
                   >
                     {playbackRate}x
@@ -726,18 +884,18 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
                 <button
                   type="button"
                   onClick={handleDownloadFile}
-                  className="flex items-center gap-3 p-2 rounded-xl bg-black/15 hover:bg-black/25 transition text-left w-full cursor-pointer mb-1"
+                  className="flex items-center gap-3 p-2 rounded-xl bg-black/8 dark:bg-black/20 hover:bg-black/14 transition text-left w-full cursor-pointer mb-1"
                 >
-                  <div className="w-10 h-10 rounded-xl bg-[var(--tg-accent)]/20 text-[var(--tg-accent)] flex items-center justify-center shrink-0">
+                  <div className="w-10 h-10 rounded-full bg-[var(--tg-accent)] text-white flex items-center justify-center shrink-0">
                     <FileText className="w-5 h-5" />
                   </div>
                   <div className="flex-1 min-w-0">
                     <div className="text-xs font-semibold truncate">{mediaMeta.fileName}</div>
-                    <div className="text-[10px] text-[var(--tg-muted)]">
+                    <div className="text-[10.5px] opacity-75">
                       {formatBytes(mediaMeta.sizeBytes)} • AES-256-GCM
                     </div>
                   </div>
-                  <Download className="w-4 h-4 text-[var(--tg-muted)] shrink-0" />
+                  <Download className="w-4 h-4 opacity-70 shrink-0" />
                 </button>
               )}
 
@@ -745,7 +903,9 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
               {payload.text && (
                 <div className="text-[14.5px] leading-[1.38] whitespace-pre-wrap break-words">
                   {renderSafeText(payload.text, { isOwn, onMentionClick })}
-                  {isPureText && <span className="float-right ml-2.5 mt-1.5">{metaBadge}</span>}
+                  {isPureText && (
+                    <span className="float-right ml-2.5 mt-1.5">{metaBadge}</span>
+                  )}
                 </div>
               )}
             </>
@@ -766,14 +926,14 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
                 key={emoji}
                 type="button"
                 onClick={() => onReact(message, emoji)}
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs border shadow-sm cursor-pointer transition tabular-nums ${
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs shadow-sm cursor-pointer transition tabular-nums ${
                   myReaction === emoji
-                    ? 'bg-[var(--tg-accent)]/20 border-[var(--tg-accent)]/70 text-[var(--tg-text)] font-semibold'
-                    : 'bg-[var(--tg-sidebar)] border-[var(--tg-border)] hover:border-[var(--tg-accent)]'
+                    ? 'bg-[var(--tg-accent)] text-white font-semibold'
+                    : 'bg-[var(--tg-sidebar)]/95 border border-[var(--tg-border)] hover:border-[var(--tg-accent)]'
                 }`}
               >
                 <span>{emoji}</span>
-                {count > 1 && <span className="text-[10px] opacity-80">{count}</span>}
+                {count > 1 && <span className="text-[10.5px] opacity-90">{count}</span>}
               </button>
             ))}
           </div>
