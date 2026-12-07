@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { authenticateRequest } from '../../_lib/security';
+import { authenticateRequest } from '../../_lib/security.js';
 
 const ALLOWED_MEDIA_HOSTS = new Set([
   'media.tenor.com',

@@ -1,7 +1,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { purgeExpiredData } from '../../_lib/retention';
-import { ensureBlazeSeeded } from '../../_lib/security';
-import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from '../../_lib/supabase';
+import { purgeExpiredData } from '../../_lib/retention.js';
+import { ensureBlazeSeeded } from '../../_lib/security.js';
+import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from '../../_lib/supabase.js';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'GET') {

@@ -2,9 +2,9 @@ import crypto from 'node:crypto';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { ed25519 } from '@noble/curves/ed25519';
 import { z } from 'zod';
-import { checkRateLimit } from '../../_lib/ratelimit';
-import { authenticateRequest, verifyCsrfAndOrigin } from '../../_lib/security';
-import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from '../../_lib/supabase';
+import { checkRateLimit } from '../../_lib/ratelimit.js';
+import { authenticateRequest, verifyCsrfAndOrigin } from '../../_lib/security.js';
+import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from '../../_lib/supabase.js';
 
 const uploadPrekeysSchema = z
   .object({

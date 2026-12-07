@@ -1,8 +1,8 @@
 import crypto from 'node:crypto';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { z } from 'zod';
-import { authenticateRequest, verifyCsrfAndOrigin } from '../../_lib/security';
-import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from '../../_lib/supabase';
+import { authenticateRequest, verifyCsrfAndOrigin } from '../../_lib/security.js';
+import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from '../../_lib/supabase.js';
 
 const subscriptionSchema = z
   .object({

@@ -3,8 +3,8 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { argon2idAsync } from '@noble/hashes/argon2';
 import { ed25519, x25519 } from '@noble/curves/ed25519';
 import { Redis } from '@upstash/redis';
-import { createSrpEnrollment } from '../../src/lib/srp';
-import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from './supabase';
+import { createSrpEnrollment } from '../../src/lib/srp.js';
+import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from './supabase.js';
 
 export const SESSION_COOKIE = 'outpost_session';
 export const CSRF_COOKIE = 'outpost_csrf';

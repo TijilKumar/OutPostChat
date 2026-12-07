@@ -1,21 +1,21 @@
 import crypto from 'node:crypto';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { z } from 'zod';
-import { computeServerSrpProofs } from '../../../src/lib/srp';
+import { computeServerSrpProofs } from '../../../src/lib/srp.js';
 import {
   banUserIpAndDevices,
   clearAutoBannedUserIdentifiers,
-} from '../../_lib/deviceGuard';
-import { sendPrivacySafePush } from '../../_lib/push';
-import { checkRateLimit } from '../../_lib/ratelimit';
-import { MAX_RETENTION_MS } from '../../_lib/retention';
+} from '../../_lib/deviceGuard.js';
+import { sendPrivacySafePush } from '../../_lib/push.js';
+import { checkRateLimit } from '../../_lib/ratelimit.js';
+import { MAX_RETENTION_MS } from '../../_lib/retention.js';
 import {
   openAndConsumeSrpSession,
   requireBlazeAdmin,
   verifyBase32Totp,
   verifyCsrfAndOrigin,
-} from '../../_lib/security';
-import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from '../../_lib/supabase';
+} from '../../_lib/security.js';
+import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from '../../_lib/supabase.js';
 
 const reauthSrpSchema = z
   .object({

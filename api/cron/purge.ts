@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { purgeExpiredData } from '../_lib/retention';
+import { purgeExpiredData } from '../_lib/retention.js';
 
 /**
  * Hourly Vercel Cron endpoint that purges encrypted messages, media blobs,

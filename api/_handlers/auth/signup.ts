@@ -6,8 +6,8 @@ import {
   formatRemainingCooldown,
   recordSignupDeviceCooldown,
   recordUserDevice,
-} from '../../_lib/deviceGuard';
-import { checkRateLimit } from '../../_lib/ratelimit';
+} from '../../_lib/deviceGuard.js';
+import { checkRateLimit } from '../../_lib/ratelimit.js';
 import {
   createDeviceCookieValue,
   createSessionTokens,
@@ -18,8 +18,8 @@ import {
   isDeviceOrIpBanned,
   setAuthCookies,
   verifySameOrigin,
-} from '../../_lib/security';
-import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from '../../_lib/supabase';
+} from '../../_lib/security.js';
+import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from '../../_lib/supabase.js';
 
 const signupSchema = z
   .object({

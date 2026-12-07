@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { Redis } from '@upstash/redis';
-import type { DeviceSignals } from './security';
-import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from './supabase';
+import type { DeviceSignals } from './security.js';
+import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from './supabase.js';
 
 export const SIGNUP_COOLDOWN_MS = 4 * 60 * 60 * 1000; // 4 hours
 export const SIGNUP_COOLDOWN_SEC = 4 * 60 * 60;

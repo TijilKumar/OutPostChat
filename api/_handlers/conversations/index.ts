@@ -1,9 +1,9 @@
 import crypto from 'node:crypto';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { z } from 'zod';
-import { purgeExpiredData } from '../../_lib/retention';
-import { authenticateRequest, verifyCsrfAndOrigin } from '../../_lib/security';
-import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from '../../_lib/supabase';
+import { purgeExpiredData } from '../../_lib/retention.js';
+import { authenticateRequest, verifyCsrfAndOrigin } from '../../_lib/security.js';
+import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from '../../_lib/supabase.js';
 
 const createConvSchema = z
   .object({

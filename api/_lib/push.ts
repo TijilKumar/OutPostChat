@@ -1,5 +1,5 @@
 import * as webpushNs from 'web-push';
-import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from './supabase';
+import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from './supabase.js';
 
 const wp = ((webpushNs as unknown as { default?: typeof webpushNs }).default ??
   webpushNs) as unknown as {

@@ -1,4 +1,4 @@
-import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from './supabase';
+import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from './supabase.js';
 
 export const MAX_RETENTION_HOURS = 36;
 export const MAX_RETENTION_MS = MAX_RETENTION_HOURS * 60 * 60 * 1000;

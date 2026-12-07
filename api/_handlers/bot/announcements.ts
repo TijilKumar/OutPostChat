@@ -1,7 +1,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { purgeExpiredData } from '../../_lib/retention';
-import { authenticateRequest } from '../../_lib/security';
-import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from '../../_lib/supabase';
+import { purgeExpiredData } from '../../_lib/retention.js';
+import { authenticateRequest } from '../../_lib/security.js';
+import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from '../../_lib/supabase.js';
 
 const WELCOME_ANNOUNCEMENT = {
   id: 'outpostchat-welcome',

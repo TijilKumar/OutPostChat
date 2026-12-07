@@ -1,30 +1,30 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { hashPasswordArgon2id, verifyPasswordArgon2id } from '../_lib/security';
-import { MAX_RETENTION_MS, purgeExpiredData } from '../_lib/retention';
-import { getSandboxDb } from '../_lib/supabase';
-import adminTelemetryHandler from '../_handlers/admin/telemetry';
-import adminActionHandler from '../_handlers/admin/action';
-import botAnnouncementsHandler from '../_handlers/bot/announcements';
-import signupHandler from '../_handlers/auth/signup';
-import loginInitHandler from '../_handlers/auth/login-init';
-import loginHandler from '../_handlers/auth/login';
-import challengeHandler from '../_handlers/auth/challenge';
-import prekeysHandler from '../_handlers/keys/prekeys';
+import { hashPasswordArgon2id, verifyPasswordArgon2id } from '../_lib/security.js';
+import { MAX_RETENTION_MS, purgeExpiredData } from '../_lib/retention.js';
+import { getSandboxDb } from '../_lib/supabase.js';
+import adminTelemetryHandler from '../_handlers/admin/telemetry.js';
+import adminActionHandler from '../_handlers/admin/action.js';
+import botAnnouncementsHandler from '../_handlers/bot/announcements.js';
+import signupHandler from '../_handlers/auth/signup.js';
+import loginInitHandler from '../_handlers/auth/login-init.js';
+import loginHandler from '../_handlers/auth/login.js';
+import challengeHandler from '../_handlers/auth/challenge.js';
+import prekeysHandler from '../_handlers/keys/prekeys.js';
 import {
   createSrpEnrollment,
   finishClientSrpLogin,
   startClientSrpLogin,
-} from '../../src/lib/srp';
-import conversationsHandler from '../_handlers/conversations/index';
-import callSignalHandler from '../_handlers/calls/signal';
-import messagesHandler from '../_handlers/messages/index';
-import messageByIdHandler from '../_handlers/messages/[id]';
-import profileUpdateHandler from '../_handlers/profile/update';
-import pushSubscribeHandler from '../_handlers/push/subscribe';
-import pushVapidHandler from '../_handlers/push/vapid-key';
-import tenorAssetHandler from '../_handlers/media/tenor-asset';
-import tenorSearchHandler from '../_handlers/media/tenor';
+} from '../../src/lib/srp.js';
+import conversationsHandler from '../_handlers/conversations/index.js';
+import callSignalHandler from '../_handlers/calls/signal.js';
+import messagesHandler from '../_handlers/messages/index.js';
+import messageByIdHandler from '../_handlers/messages/[id].js';
+import profileUpdateHandler from '../_handlers/profile/update.js';
+import pushSubscribeHandler from '../_handlers/push/subscribe.js';
+import pushVapidHandler from '../_handlers/push/vapid-key.js';
+import tenorAssetHandler from '../_handlers/media/tenor-asset.js';
+import tenorSearchHandler from '../_handlers/media/tenor.js';
 
 function createMockReqRes(opts: {
   method: string;

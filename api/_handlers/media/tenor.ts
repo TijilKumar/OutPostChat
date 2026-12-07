@@ -1,6 +1,6 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { checkRateLimit } from '../../_lib/ratelimit';
-import { authenticateRequest } from '../../_lib/security';
+import { checkRateLimit } from '../../_lib/ratelimit.js';
+import { authenticateRequest } from '../../_lib/security.js';
 
 export interface TenorMediaItem {
   id: string;

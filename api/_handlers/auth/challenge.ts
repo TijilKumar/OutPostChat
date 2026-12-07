@@ -1,6 +1,6 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { checkRateLimit } from '../../_lib/ratelimit';
-import { getClientIpHash, issueLoginChallenge, verifySameOrigin } from '../../_lib/security';
+import { checkRateLimit } from '../../_lib/ratelimit.js';
+import { getClientIpHash, issueLoginChallenge, verifySameOrigin } from '../../_lib/security.js';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'GET') {

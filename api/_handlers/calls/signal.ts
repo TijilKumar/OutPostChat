@@ -1,8 +1,8 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { z } from 'zod';
-import { sendPrivacySafePush } from '../../_lib/push';
-import { authenticateRequest, verifyCsrfAndOrigin } from '../../_lib/security';
-import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from '../../_lib/supabase';
+import { sendPrivacySafePush } from '../../_lib/push.js';
+import { authenticateRequest, verifyCsrfAndOrigin } from '../../_lib/security.js';
+import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from '../../_lib/supabase.js';
 
 const signalPostSchema = z
   .object({

@@ -1,9 +1,9 @@
 import os from 'node:os';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { getRateLimitTelemetry } from '../../_lib/ratelimit';
-import { getLastPurgeStats, MAX_RETENTION_HOURS, purgeExpiredData } from '../../_lib/retention';
-import { requireBlazeAdmin } from '../../_lib/security';
-import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from '../../_lib/supabase';
+import { getRateLimitTelemetry } from '../../_lib/ratelimit.js';
+import { getLastPurgeStats, MAX_RETENTION_HOURS, purgeExpiredData } from '../../_lib/retention.js';
+import { requireBlazeAdmin } from '../../_lib/security.js';
+import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from '../../_lib/supabase.js';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'GET') {

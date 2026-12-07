@@ -1,6 +1,6 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { authenticateRequest, verifyCsrfAndOrigin } from '../../_lib/security';
-import { getSandboxDb, isSupabaseConfigured } from '../../_lib/supabase';
+import { authenticateRequest, verifyCsrfAndOrigin } from '../../_lib/security.js';
+import { getSandboxDb, isSupabaseConfigured } from '../../_lib/supabase.js';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (isSupabaseConfigured()) {

@@ -1,6 +1,6 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { getVapidConfig } from '../../_lib/push';
-import { authenticateRequest } from '../../_lib/security';
+import { getVapidConfig } from '../../_lib/push.js';
+import { authenticateRequest } from '../../_lib/security.js';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'GET') {
