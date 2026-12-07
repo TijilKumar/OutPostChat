@@ -140,37 +140,49 @@ export function App() {
       // Reuse already-decrypted messages when ciphertext and edit state haven't changed
       const existingList = useAppStore.getState().messagesByConv[conv.id] ?? [];
       const existingById = new Map(existingList.map((m) => [m.id, m]));
-      const needsDecrypt = records.some((r) => {
+      const toDecrypt: EncryptedMessageRecord[] = [];
+      const toDecryptIdxById = new Map<string, number>();
+      for (const r of records) {
         const prev = existingById.get(r.id);
-        return !(
+        const alreadyHave =
           prev &&
           prev.decrypted &&
           prev.ciphertext === r.ciphertext &&
           Boolean(prev.isEdited) === Boolean(r.isEdited) &&
-          (prev.editedAt ?? null) === (r.editedAt ?? null)
-        );
-      });
+          (prev.editedAt ?? null) === (r.editedAt ?? null);
+        if (!alreadyHave) {
+          toDecryptIdxById.set(r.id, toDecrypt.length);
+          toDecrypt.push(r);
+        }
+      }
 
-      const convKey = needsDecrypt ? await ensureConversationKey(conv.id, conv.peer) : null;
-      if (needsDecrypt && !convKey) return records;
+      if (toDecrypt.length === 0) {
+        return records.map((r) => {
+          const prev = existingById.get(r.id)!;
+          return {
+            ...r,
+            decrypted: prev.decrypted,
+            signatureValid: prev.signatureValid,
+            decryptionError: prev.decryptionError,
+          };
+        });
+      }
+
+      const convKey = await ensureConversationKey(conv.id, conv.peer);
+      if (!convKey) return records;
 
       const orderedResults = await decryptBatchForConversation({
         user,
         privateKeys,
         conv,
-        convKey: convKey as CryptoKey,
-        records,
+        convKey,
+        records: toDecrypt,
       });
 
-      return records.map((r, index) => {
-        const prev = existingById.get(r.id);
-        if (
-          prev &&
-          prev.decrypted &&
-          prev.ciphertext === r.ciphertext &&
-          Boolean(prev.isEdited) === Boolean(r.isEdited) &&
-          (prev.editedAt ?? null) === (r.editedAt ?? null)
-        ) {
+      return records.map((r) => {
+        const decryptIdx = toDecryptIdxById.get(r.id);
+        if (decryptIdx === undefined) {
+          const prev = existingById.get(r.id)!;
           return {
             ...r,
             decrypted: prev.decrypted,
@@ -179,7 +191,7 @@ export function App() {
           };
         }
 
-        const result = orderedResults[index];
+        const result = orderedResults[decryptIdx];
         if (result.status === 'fulfilled') {
           return { ...r, decrypted: result.value.payload, signatureValid: result.value.signatureValid };
         }
@@ -317,18 +329,18 @@ export function App() {
   const loadMessagesForConversation = useCallback(
     async (conv: ConversationSummary) => {
       if (!user || !privateKeys || conv.isBot) return;
-      void prefetchRatchetSession({
-        userId: user.id,
-        identityPrivateKey: privateKeys.identityPrivateKey,
-        convId: conv.id,
-        peerId: conv.peer.id,
-      });
       try {
         const res = await apiFetch<{ messages: EncryptedMessageRecord[] }>(
           `/api/messages?conversationId=${encodeURIComponent(conv.id)}`
         );
         const decrypted = await decryptRecordsForConv(conv, res.messages);
         setMessages(conv.id, decrypted);
+        void prefetchRatchetSession({
+          userId: user.id,
+          identityPrivateKey: privateKeys.identityPrivateKey,
+          convId: conv.id,
+          peerId: conv.peer.id,
+        });
       } catch {
         // Ignore
       }

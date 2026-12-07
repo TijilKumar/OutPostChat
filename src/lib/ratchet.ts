@@ -30,6 +30,7 @@ export interface RatchetSessionState {
   PN: number;
   skipped: Record<string, string>;
   pendingX3dh?: X3dhHeaderExt;
+  initEkPub?: string;
 }
 
 export interface PrekeyBundle {
@@ -42,7 +43,7 @@ export interface PrekeyBundle {
   oneTimePrekey: { keyId: string; publicKey: string } | null;
 }
 
-const MAX_SKIP = 50;
+const MAX_SKIP = 200;
 
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   const copy = new Uint8Array(bytes.byteLength);
@@ -299,6 +300,7 @@ export async function initResponderRatchetSession(params: {
     Nr: 0,
     PN: 0,
     skipped: {},
+    initEkPub: params.x3dh.ekPub,
   };
   sk.fill(0);
   return state;

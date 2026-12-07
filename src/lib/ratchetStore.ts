@@ -9,6 +9,7 @@ export interface LocalPrekeyStore {
     signature: string;
   };
   oneTimePrekeys: Record<string, { keyId: string; publicKey: string; privateKey: string }>;
+  synced?: boolean;
 }
 
 const DB_NAME = 'outpostchat_ratchet_v3';
@@ -128,6 +129,14 @@ export async function saveLocalPrekeys(userId: string, store: LocalPrekeyStore):
   await idbSet(`prekeys:${userId}`, store);
 }
 
+export async function peekLocalOneTimePrekey(
+  userId: string,
+  keyId: string
+): Promise<string | null> {
+  const store = await getLocalPrekeys(userId);
+  return store?.oneTimePrekeys[keyId]?.privateKey ?? null;
+}
+
 export async function consumeLocalOneTimePrekey(
   userId: string,
   keyId: string
@@ -155,6 +164,10 @@ export async function saveRatchetSession(
   state: RatchetSessionState
 ): Promise<void> {
   await idbSet(`session:${userId}:${convId}`, state);
+}
+
+export async function deleteRatchetSession(userId: string, convId: string): Promise<void> {
+  await idbDeletePrefix(`session:${userId}:${convId}`);
 }
 
 export async function getCachedDecryptedMessage(

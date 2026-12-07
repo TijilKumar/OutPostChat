@@ -26,15 +26,23 @@ import {
 import {
   cacheDecryptedMessage,
   consumeLocalOneTimePrekey,
+  deleteRatchetSession,
   getCachedDecryptedMessage,
   getLocalPrekeys,
   getRatchetSession,
+  peekLocalOneTimePrekey,
   saveLocalPrekeys,
   saveRatchetSession,
 } from './ratchetStore';
 
 let prekeySyncInFlight: Promise<void> | null = null;
 const negativePrekeyCache = new Map<string, number>();
+const needsSessionReset = new Set<string>();
+const lastGoodDecryptedTs = new Map<string, number>();
+
+function msgCacheKey(clientMsgId: string, iv: string): string {
+  return `${clientMsgId}:${iv}`;
+}
 
 /**
  * Ratchet state is mutable across messages. Serialize every operation that can
@@ -67,7 +75,6 @@ async function withRatchetSessionLock<T>(
     }
   }
 }
-
 
 export async function prefetchRatchetSession(params: {
   userId: string;
@@ -132,13 +139,17 @@ export async function ensureLocalPrekeysPublished(
             signature: spk.signature,
           },
           oneTimePrekeys: map,
+          synced: false,
         };
         await saveLocalPrekeys(userId, store);
         needsUpload = true;
       } else if (Object.keys(store.oneTimePrekeys).length < 4) {
         const opks = generateOneTimePrekeys(8);
         for (const k of opks) store.oneTimePrekeys[k.keyId] = k;
+        store.synced = false;
         await saveLocalPrekeys(userId, store);
+        needsUpload = true;
+      } else if (store.synced === false) {
         needsUpload = true;
       }
 
@@ -155,6 +166,8 @@ export async function ensureLocalPrekeysPublished(
             })),
           }),
         });
+        store.synced = true;
+        await saveLocalPrekeys(userId, store);
       }
     } catch {
       // Non-fatal: falls back to v2 ephemeral encryption if offline/prekeys unavailable
@@ -199,6 +212,13 @@ async function encryptForConversationUnlocked(params: {
   const { user, privateKeys, conv, convKey, clientMsgId, payload } = params;
   const aad = `${conv.id}:${user.id}:${clientMsgId}`;
   const plaintextBytes = new TextEncoder().encode(JSON.stringify(payload));
+  const lockKey = `${user.id}:${conv.id}`;
+
+  if (needsSessionReset.has(lockKey)) {
+    await deleteRatchetSession(user.id, conv.id);
+    negativePrekeyCache.delete(conv.peer.id);
+    needsSessionReset.delete(lockKey);
+  }
 
   let session = await getRatchetSession(user.id, conv.id);
   if (!session) {
@@ -229,7 +249,7 @@ async function encryptForConversationUnlocked(params: {
       aad,
     });
     await saveRatchetSession(user.id, conv.id, nextState);
-    await cacheDecryptedMessage(user.id, conv.id, clientMsgId, payload);
+    await cacheDecryptedMessage(user.id, conv.id, msgCacheKey(clientMsgId, iv), payload);
 
     const signedContent = new TextEncoder().encode(`${aad}|${iv}|${ciphertext}`);
     const sigBytes = ed25519.sign(signedContent, fromBase64(privateKeys.signingPrivateKey));
@@ -303,9 +323,16 @@ async function decryptForConversationUnlocked(params: {
     throw new Error('Ed25519 message signature verification failed');
   }
 
-  const cached = await getCachedDecryptedMessage(user.id, conv.id, record.clientMsgId);
-  if (cached) {
-    return { payload: cached, signatureValid };
+  const cacheKey = msgCacheKey(record.clientMsgId, record.iv);
+  const cachedByIv = await getCachedDecryptedMessage(user.id, conv.id, cacheKey);
+  if (cachedByIv) {
+    return { payload: cachedByIv, signatureValid };
+  }
+  if (!record.isEdited) {
+    const legacyCached = await getCachedDecryptedMessage(user.id, conv.id, record.clientMsgId);
+    if (legacyCached) {
+      return { payload: legacyCached, signatureValid };
+    }
   }
 
   if (isOwn) {
@@ -319,37 +346,24 @@ async function decryptForConversationUnlocked(params: {
     };
   }
 
-  const { header } = parseRatchetHeader(record.ciphertext);
-  let session = await getRatchetSession(user.id, conv.id);
+  const lockKey = `${user.id}:${conv.id}`;
+  const msgTs = new Date(record.createdAt).getTime() || 0;
 
-  if (!session || (header.x3dh && !session.DHr && session.Nr === 0)) {
-    if (!header.x3dh) {
-      return {
-        payload: {
-          kind: 'text',
-          text: '🔒 Encrypted for an earlier device session (Forward Secrecy)',
-          sentAt: new Date(record.createdAt).getTime(),
-        },
-        signatureValid,
-      };
-    }
+  const { header } = parseRatchetHeader(record.ciphertext);
+  const session = await getRatchetSession(user.id, conv.id);
+
+  const tryDecryptWithResponderX3dh = async () => {
+    if (!header.x3dh) return null;
     const localPrekeys = await getLocalPrekeys(user.id);
     if (!localPrekeys || localPrekeys.signedPrekey.keyId !== header.x3dh.spkId) {
-      return {
-        payload: {
-          kind: 'text',
-          text: '🔒 Encrypted for another device session (Forward Secrecy)',
-          sentAt: new Date(record.createdAt).getTime(),
-        },
-        signatureValid,
-      };
+      return { mismatch: true as const };
     }
 
     const opkPriv = header.x3dh.opkId
-      ? await consumeLocalOneTimePrekey(user.id, header.x3dh.opkId)
+      ? await peekLocalOneTimePrekey(user.id, header.x3dh.opkId)
       : null;
 
-    session = await initResponderRatchetSession({
+    const responderState = await initResponderRatchetSession({
       myIdentityPrivateKeyBase64: privateKeys.identityPrivateKey,
       mySignedPrekeyPrivateKeyBase64: localPrekeys.signedPrekey.privateKey,
       mySignedPrekeyPublicKeyBase64: localPrekeys.signedPrekey.publicKey,
@@ -357,19 +371,104 @@ async function decryptForConversationUnlocked(params: {
       peerIdentityPublicKeyBase64: conv.peer.identityPublicKey,
       x3dh: header.x3dh,
     });
+
+    const { plaintextBytes, nextState } = await ratchetDecrypt({
+      state: responderState,
+      ciphertext: record.ciphertext,
+      iv: record.iv,
+      aad: record.aad,
+    });
+
+    await saveRatchetSession(user.id, conv.id, nextState);
+    if (header.x3dh.opkId && opkPriv) {
+      await consumeLocalOneTimePrekey(user.id, header.x3dh.opkId);
+    }
+    return { mismatch: false as const, plaintextBytes };
+  };
+
+  const finishSuccess = async (plaintextBytes: Uint8Array) => {
+    const payload = JSON.parse(new TextDecoder().decode(plaintextBytes)) as DecryptedMessagePayload;
+    await cacheDecryptedMessage(user.id, conv.id, cacheKey, payload);
+    const prevGood = lastGoodDecryptedTs.get(lockKey) ?? 0;
+    if (msgTs >= prevGood) {
+      lastGoodDecryptedTs.set(lockKey, msgTs);
+      needsSessionReset.delete(lockKey);
+    }
+    return { payload, signatureValid };
+  };
+
+  if (!session || (header.x3dh && !session.DHr && session.Nr === 0)) {
+    if (!header.x3dh) {
+      if (msgTs >= (lastGoodDecryptedTs.get(lockKey) ?? 0)) {
+        needsSessionReset.add(lockKey);
+      }
+      return {
+        payload: {
+          kind: 'text',
+          text: '🔒 Encrypted for an earlier device session (Forward Secrecy)',
+          sentAt: msgTs || Date.now(),
+        },
+        signatureValid,
+      };
+    }
+
+    const initRes = await tryDecryptWithResponderX3dh();
+    if (!initRes || initRes.mismatch) {
+      if (msgTs >= (lastGoodDecryptedTs.get(lockKey) ?? 0)) {
+        needsSessionReset.add(lockKey);
+      }
+      return {
+        payload: {
+          kind: 'text',
+          text: '🔒 Encrypted for another device session (Forward Secrecy)',
+          sentAt: msgTs || Date.now(),
+        },
+        signatureValid,
+      };
+    }
+    return finishSuccess(initRes.plaintextBytes);
   }
 
-  const { plaintextBytes, nextState } = await ratchetDecrypt({
-    state: session,
-    ciphertext: record.ciphertext,
-    iv: record.iv,
-    aad: record.aad,
-  });
+  try {
+    const { plaintextBytes, nextState } = await ratchetDecrypt({
+      state: session,
+      ciphertext: record.ciphertext,
+      iv: record.iv,
+      aad: record.aad,
+    });
+    await saveRatchetSession(user.id, conv.id, nextState);
+    return finishSuccess(plaintextBytes);
+  } catch (err) {
+    // Peer initiated simultaneously or reset their device session with a fresh X3DH header
+    if (header.x3dh && session.initEkPub !== header.x3dh.ekPub) {
+      try {
+        const recovered = await tryDecryptWithResponderX3dh();
+        if (recovered && !recovered.mismatch) {
+          return finishSuccess(recovered.plaintextBytes);
+        }
+        if (recovered?.mismatch) {
+          if (msgTs >= (lastGoodDecryptedTs.get(lockKey) ?? 0)) {
+            needsSessionReset.add(lockKey);
+          }
+          return {
+            payload: {
+              kind: 'text',
+              text: '🔒 Encrypted for another device session (Forward Secrecy)',
+              sentAt: msgTs || Date.now(),
+            },
+            signatureValid,
+          };
+        }
+      } catch {
+        // Fall through to failure handling below
+      }
+    }
 
-  await saveRatchetSession(user.id, conv.id, nextState);
-  const payload = JSON.parse(new TextDecoder().decode(plaintextBytes)) as DecryptedMessagePayload;
-  await cacheDecryptedMessage(user.id, conv.id, record.clientMsgId, payload);
-  return { payload, signatureValid };
+    if (msgTs >= (lastGoodDecryptedTs.get(lockKey) ?? 0)) {
+      needsSessionReset.add(lockKey);
+    }
+    throw err;
+  }
 }
 
 
