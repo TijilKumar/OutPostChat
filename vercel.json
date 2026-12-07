@@ -11,8 +11,8 @@
   ],
   "rewrites": [
     {
-      "source": "/api/((?!cron/purge$).*)",
-      "destination": "/api/index?__path=$1"
+      "source": "/api/:path*",
+      "destination": "/api/index?__path=:path*"
     },
     {
       "source": "/((?!api/|assets/|logo\\.png|manifest\\.webmanifest|sw\\.js).*)",

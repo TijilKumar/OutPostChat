@@ -66,29 +66,39 @@ function resolveRoutePath(req: VercelRequest): string {
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
-  const routePath = resolveRoutePath(req);
+  let routePath = '';
+  try {
+    routePath = resolveRoutePath(req);
 
-  if (req.query && '__path' in req.query) {
-    delete req.query.__path;
-  }
-
-  const staticHandler = STATIC_ROUTES[routePath];
-  if (staticHandler) {
-    return staticHandler(req, res);
-  }
-
-  const segments = routePath.split('/').filter(Boolean);
-  if (segments.length === 2) {
-    const [resource, id] = segments;
-    if (resource === 'conversations') {
-      req.query = { ...req.query, id };
-      return conversationsById(req, res);
+    if (req.query && '__path' in req.query) {
+      delete req.query.__path;
     }
-    if (resource === 'messages') {
-      req.query = { ...req.query, id };
-      return messagesById(req, res);
+
+    const staticHandler = STATIC_ROUTES[routePath];
+    if (staticHandler) {
+      return await staticHandler(req, res);
+    }
+
+    const segments = routePath.split('/').filter(Boolean);
+    if (segments.length === 2) {
+      const [resource, id] = segments;
+      if (resource === 'conversations') {
+        req.query = { ...req.query, id };
+        return await conversationsById(req, res);
+      }
+      if (resource === 'messages') {
+        req.query = { ...req.query, id };
+        return await messagesById(req, res);
+      }
+    }
+
+    return res.status(404).json({ error: 'Not found' });
+  } catch (err) {
+    console.error('[api/index]', routePath, err);
+    if (!res.headersSent) {
+      const msg =
+        err instanceof Error ? err.message : 'Internal server error';
+      return res.status(500).json({ error: msg });
     }
   }
-
-  return res.status(404).json({ error: 'Not found' });
 }

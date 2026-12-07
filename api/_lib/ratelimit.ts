@@ -62,18 +62,22 @@ export async function checkRateLimit(
 ): Promise<{ success: boolean; remaining: number; reset: number }> {
   const upstash = getUpstashLimiter(bucket);
   if (upstash) {
-    const res = await upstash.limit(identifier);
-    if (!res.success) {
-      const m = getRateMetrics();
-      m.blockedCount += 1;
-      m.recentBlocked.unshift({ bucket, ts: Date.now() });
-      m.recentBlocked = m.recentBlocked.slice(0, 25);
+    try {
+      const res = await upstash.limit(identifier);
+      if (!res.success) {
+        const m = getRateMetrics();
+        m.blockedCount += 1;
+        m.recentBlocked.unshift({ bucket, ts: Date.now() });
+        m.recentBlocked = m.recentBlocked.slice(0, 25);
+      }
+      return {
+        success: res.success,
+        remaining: res.remaining,
+        reset: res.reset,
+      };
+    } catch (err) {
+      console.warn('[ratelimit] Upstash unreachable, falling back to memory:', err);
     }
-    return {
-      success: res.success,
-      remaining: res.remaining,
-      reset: res.reset,
-    };
   }
 
   // In-memory sliding window fallback for local dev without Upstash

@@ -52,7 +52,11 @@ export async function issueLoginChallenge(username?: string): Promise<{
 
   const redis = getChallengeRedis();
   if (redis) {
-    await redis.set(`outpost:chal:${challengeId}`, boundUser, { ex: 90 });
+    try {
+      await redis.set(`outpost:chal:${challengeId}`, boundUser, { ex: 90 });
+    } catch (err) {
+      console.warn('[security] Redis challenge set failed:', err);
+    }
   }
 
   return { challengeToken, expiresAt };
@@ -92,8 +96,12 @@ export async function consumeLoginChallenge(
 
   const redis = getChallengeRedis();
   if (redis) {
-    const deleted = await redis.del(`outpost:chal:${challengeId}`);
-    return deleted === 1;
+    try {
+      const deleted = await redis.del(`outpost:chal:${challengeId}`);
+      return deleted === 1;
+    } catch (err) {
+      console.warn('[security] Redis challenge del failed, using memory fallback:', err);
+    }
   }
 
   if (!globalSecrets.__usedLoginChallenges) {
@@ -143,7 +151,11 @@ export async function sealSrpSession(
 
   const redis = getChallengeRedis();
   if (redis) {
-    await redis.set(`outpost:srp:${srpSid}`, '1', { ex: 60 });
+    try {
+      await redis.set(`outpost:srp:${srpSid}`, '1', { ex: 60 });
+    } catch (err) {
+      console.warn('[security] Redis srp set failed:', err);
+    }
   }
   return token;
 }
@@ -177,10 +189,17 @@ export async function openAndConsumeSrpSession(
     }
 
     const redis = getChallengeRedis();
+    let usedMemoryFallback = !redis;
     if (redis) {
-      const deleted = await redis.del(`outpost:srp:${parsed.srpSid}`);
-      if (deleted !== 1) return null;
-    } else {
+      try {
+        const deleted = await redis.del(`outpost:srp:${parsed.srpSid}`);
+        if (deleted !== 1) return null;
+      } catch (err) {
+        console.warn('[security] Redis srp del failed, using memory fallback:', err);
+        usedMemoryFallback = true;
+      }
+    }
+    if (usedMemoryFallback) {
       if (!globalSecrets.__usedSrpSessions) {
         globalSecrets.__usedSrpSessions = new Map();
       }
@@ -217,7 +236,7 @@ export function deriveDummySrpRecord(username: string): {
 function getSessionSecret(): string {
   if (process.env.SESSION_HMAC_SECRET) return process.env.SESSION_HMAC_SECRET;
   if (process.env.NODE_ENV === 'production') {
-    throw new Error('SESSION_HMAC_SECRET must be set in production');
+    throw new Error('Server misconfigured: SESSION_HMAC_SECRET must be set in Environment Variables');
   }
   if (!globalSecrets.__devSessionSecret) {
     globalSecrets.__devSessionSecret = crypto.randomBytes(32).toString('hex');

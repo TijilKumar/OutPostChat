@@ -56,14 +56,18 @@ export async function checkSignupDeviceCooldown(signals: DeviceSignals): Promise
 
   const redis = getCooldownRedis();
   if (redis) {
-    for (const t of targets) {
-      const expStr = await redis.get<string | number>(`outpost:signup_cd:${t.kind}:${t.hash}`);
-      if (expStr) {
-        const expMs = Number(expStr);
-        if (Number.isFinite(expMs) && expMs > now) {
-          return { allowed: false, retryAfterMs: expMs - now };
+    try {
+      for (const t of targets) {
+        const expStr = await redis.get<string | number>(`outpost:signup_cd:${t.kind}:${t.hash}`);
+        if (expStr) {
+          const expMs = Number(expStr);
+          if (Number.isFinite(expMs) && expMs > now) {
+            return { allowed: false, retryAfterMs: expMs - now };
+          }
         }
       }
+    } catch (err) {
+      console.warn('[deviceGuard] Redis check failed, falling back to DB:', err);
     }
   }
 
@@ -129,13 +133,17 @@ export async function recordSignupDeviceCooldown(signals: DeviceSignals): Promis
 
   const redis = getCooldownRedis();
   if (redis) {
-    await Promise.all(
-      targets.map((t) =>
-        redis.set(`outpost:signup_cd:${t.kind}:${t.hash}`, String(expiresMs), {
-          ex: SIGNUP_COOLDOWN_SEC,
-        })
-      )
-    );
+    try {
+      await Promise.all(
+        targets.map((t) =>
+          redis.set(`outpost:signup_cd:${t.kind}:${t.hash}`, String(expiresMs), {
+            ex: SIGNUP_COOLDOWN_SEC,
+          })
+        )
+      );
+    } catch (err) {
+      console.warn('[deviceGuard] Redis set failed, continuing with DB persistence:', err);
+    }
   }
 
   if (isSupabaseConfigured()) {
