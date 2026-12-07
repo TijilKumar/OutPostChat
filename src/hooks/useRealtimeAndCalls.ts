@@ -10,6 +10,7 @@ import {
   randomBytes,
 } from '../lib/crypto';
 import { getSupabaseClient } from '../lib/supabaseClient';
+import { verifyOrPinPeerKey } from '../lib/keyPinning';
 import { useAppStore } from '../store/useAppStore';
 import type {
   CallPeerParticipant,
@@ -320,8 +321,16 @@ export function useRealtimeAndCalls() {
   const ensureConversationKey = useCallback(
     async (convId: string, peer: PublicUser): Promise<CryptoKey | null> => {
       const store = useAppStore.getState();
-      if (store.conversationKeys[convId]) return store.conversationKeys[convId];
       if (!store.privateKeys || !store.user) return null;
+      const pinRes = await verifyOrPinPeerKey(store.user.id, peer);
+      if (pinRes.status === 'changed') {
+        store.setPeerKeyChange(peer.id, {
+          previousFingerprint: pinRes.previousFingerprint,
+          newFingerprint: pinRes.newFingerprint,
+          detectedAt: Date.now(),
+        });
+      }
+      if (store.conversationKeys[convId]) return store.conversationKeys[convId];
       const key = await deriveConversationKey(
         store.privateKeys.identityPrivateKey,
         peer.identityPublicKey,
@@ -678,10 +687,16 @@ export function useRealtimeAndCalls() {
           existing.senderId === store.user.id
             ? store.user.signingPublicKey
             : conv.peer.signingPublicKey;
+        const senderIdPub =
+          existing.senderId === store.user.id
+            ? store.user.identityPublicKey
+            : conv.peer.identityPublicKey;
         try {
           const dec = await decryptMessageEnvelope({
             conversationKey: key,
             senderSigningPublicKeyBase64: senderPub,
+            myIdentityPrivateKeyBase64: store.privateKeys?.identityPrivateKey,
+            senderIdentityPublicKeyBase64: senderIdPub,
             record: {
               ...existing,
               ciphertext: payload.ciphertext,
@@ -719,11 +734,17 @@ export function useRealtimeAndCalls() {
           record.senderId === store.user.id
             ? store.user.signingPublicKey
             : conv.peer.signingPublicKey;
+        const senderIdPub =
+          record.senderId === store.user.id
+            ? store.user.identityPublicKey
+            : conv.peer.identityPublicKey;
 
         try {
           const dec = await decryptMessageEnvelope({
             conversationKey: key,
             senderSigningPublicKeyBase64: senderPub,
+            myIdentityPrivateKeyBase64: store.privateKeys?.identityPrivateKey,
+            senderIdentityPublicKeyBase64: senderIdPub,
             record,
           });
           store.appendOrUpdateMessage(convId, {

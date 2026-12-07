@@ -8,6 +8,7 @@ import adminActionHandler from '../admin/action';
 import botAnnouncementsHandler from '../bot/announcements';
 import signupHandler from '../auth/signup';
 import loginHandler from '../auth/login';
+import challengeHandler from '../auth/challenge';
 import conversationsHandler from '../conversations/index';
 import callSignalHandler from '../calls/signal';
 import messagesHandler from '../messages/index';
@@ -649,5 +650,56 @@ describe('API Hardening, Zero-IDOR, Immutable Username & Blaze 404 Guard', () =>
       botFeed.getResult().jsonBody as { announcements: Array<{ text: string }> }
     ).announcements;
     expect(announcements.some((a) => a.text === 'Security update v2.0 deployed!')).toBe(true);
+  });
+
+  it('enforces single-use login challenges and blocks replay or tampered tokens', async () => {
+    const chalSignup = createMockReqRes({
+      method: 'POST',
+      body: {
+        username: 'chal_user',
+        displayName: 'Challenge User',
+        authProof: 'c'.repeat(44),
+        identityPublicKey: 'b'.repeat(44),
+        signingPublicKey: 'd'.repeat(44),
+        encryptedPrivateKeys: '{"v":1,"alg":"argon2id-aes256gcm"}',
+        keySalt: 'e'.repeat(24),
+      },
+    });
+    await signupHandler(chalSignup.req, chalSignup.res);
+    expect(chalSignup.getResult().statusCode).toBe(201);
+
+    const chalRes = createMockReqRes({ method: 'GET' });
+    await challengeHandler(chalRes.req, chalRes.res);
+    expect(chalRes.getResult().statusCode).toBe(200);
+    const { challengeToken } = chalRes.getResult().jsonBody as { challengeToken: string };
+    expect(typeof challengeToken).toBe('string');
+
+    // First login with challengeToken succeeds
+    const firstLogin = createMockReqRes({
+      method: 'POST',
+      body: { username: 'chal_user', authProof: 'c'.repeat(44), challengeToken },
+    });
+    await loginHandler(firstLogin.req, firstLogin.res);
+    expect(firstLogin.getResult().statusCode).toBe(200);
+
+    // Replaying the same challengeToken fails closed -> 403
+    const replayLogin = createMockReqRes({
+      method: 'POST',
+      body: { username: 'chal_user', authProof: 'c'.repeat(44), challengeToken },
+    });
+    await loginHandler(replayLogin.req, replayLogin.res);
+    expect(replayLogin.getResult().statusCode).toBe(403);
+
+    // Tampered challengeToken fails closed -> 403
+    const tamperedLogin = createMockReqRes({
+      method: 'POST',
+      body: {
+        username: 'chal_user',
+        authProof: 'c'.repeat(44),
+        challengeToken: `${challengeToken.slice(0, -4)}0000`,
+      },
+    });
+    await loginHandler(tamperedLogin.req, tamperedLogin.res);
+    expect(tamperedLogin.getResult().statusCode).toBe(403);
   });
 });

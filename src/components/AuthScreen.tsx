@@ -104,11 +104,13 @@ export const AuthScreen: React.FC = () => {
         setAuthUser(res.user, bundle.privateKeys);
         pushToast(`Welcome @${res.user.username} — Zero-Knowledge keys active`, 'success');
       } else {
+        const chal = await apiFetch<{ challengeToken: string }>('/api/auth/challenge');
         const res = await apiFetch<{ user: AuthSessionUser }>('/api/auth/login', {
           method: 'POST',
           body: JSON.stringify({
             username: cleanUser,
             authProof,
+            challengeToken: chal.challengeToken,
           }),
         });
         const keys = await unlockPrivateKeys(

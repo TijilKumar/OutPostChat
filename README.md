@@ -34,9 +34,9 @@ Accounts require no email address, phone number, or third-party OAuth. Keys are 
 |---|---|---|
 | **Identity & Key Exchange** | `X25519` (`@noble/curves`) | Generated in browser on signup; public key only on server |
 | **Message Authenticity** | `Ed25519` signatures | Every encrypted envelope signed by sender & verified before decryption |
-| **Private Key Protection** | `Argon2id` + `AES-256-GCM` | Wraps `{ identityPrivateKey, signingPrivateKey }` client-side |
-| **Auth Proof** | Domain-separated `PBKDF2-SHA256` → Server `Argon2id` | Raw password never leaves the browser |
-| **Session Keys** | `X25519` + `HKDF-SHA256` | Per-conversation 256-bit `AES-GCM` key with canonical participant salt |
+| **Private Key Protection** | `Argon2id` (`16 MiB`) + `AES-256-GCM` | Wraps `{ identityPrivateKey, signingPrivateKey }` client-side |
+| **Auth Proof** | `PBKDF2-SHA256` (100k) + Single-Use Challenge → Server `Argon2id` | Raw password never leaves browser; `/api/auth/challenge` blocks replay |
+| **Message Keys (`v2`)** | Per-message Ephemeral `X25519` + `HKDF-SHA256` | Unique 256-bit random key per message; TOFU key-change detection alert |
 | **Message Payloads** | `AES-256-GCM` + `AAD` (`convId:senderId:clientMsgId`) | Fresh 96-bit CSPRNG IV per message; prevents ciphertext relocation |
 | **Media & Avatars** | Canvas re-encode + per-file `AES-256-GCM` | Strips 100% EXIF/GPS metadata; `.enc` blobs stored with no plaintext filename/MIME |
 | **Voice Calls** | `WebRTC` (`DTLS-SRTP`) + optional Insertable Streams | Peer-to-peer audio; SDP offers, answers & ICE candidates encrypted with `AES-256-GCM` |

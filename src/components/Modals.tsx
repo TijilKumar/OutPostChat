@@ -8,12 +8,17 @@ import {
   EyeOff,
   Lock,
   Shield,
+  ShieldAlert,
   ShieldCheck,
   UserCheck,
   X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { computeSafetyNumber, stripImageMetadata } from '../lib/crypto';
+import {
+  isPeerKeyVerifiedLocally,
+  trustAndMarkPeerKeyVerified,
+} from '../lib/keyPinning';
 import {
   registerServiceWorkerAndPush,
   unsubscribePush,
@@ -326,15 +331,30 @@ export const SafetyNumberModal: React.FC<{
   onClose: () => void;
 }> = ({ peer, onClose }) => {
   const user = useAppStore((s) => s.user);
+  const keyChangesByPeerId = useAppStore((s) => s.keyChangesByPeerId);
+  const setPeerKeyChange = useAppStore((s) => s.setPeerKeyChange);
+  const pushToast = useAppStore((s) => s.pushToast);
+
   const [blocks, setBlocks] = useState<string[]>([]);
   const [copied, setCopied] = useState(false);
+  const [verifiedLocally, setVerifiedLocally] = useState(false);
+
+  const keyChange = keyChangesByPeerId[peer.id];
 
   useEffect(() => {
     if (!user) return;
+    setVerifiedLocally(isPeerKeyVerifiedLocally(user.id, peer));
     void computeSafetyNumber(user, peer).then(setBlocks);
   }, [user, peer]);
 
   if (!user) return null;
+
+  const markKeyVerified = async () => {
+    await trustAndMarkPeerKeyVerified(user.id, peer);
+    setPeerKeyChange(peer.id, null);
+    setVerifiedLocally(true);
+    pushToast(`Verified & pinned @${peer.username}'s public keys`, 'success');
+  };
 
   const copySafetyNumber = async () => {
     try {
@@ -366,13 +386,31 @@ export const SafetyNumberModal: React.FC<{
           </button>
         </div>
 
-        <p className="text-xs text-[var(--tg-muted)] leading-relaxed mb-4">
+        <p className="text-xs text-[var(--tg-muted)] leading-relaxed mb-3">
           Compare this 60-digit Safety Number with{' '}
           <span className="inline-flex items-center gap-1 font-semibold text-[var(--tg-text)]">
             @{peer.username}
             <VerifiedBadge user={peer} />
           </span>. Matching digits confirm your X25519 + Ed25519 keys are authentic.
         </p>
+
+        {keyChange ? (
+          <div className="mb-3 p-3 rounded-2xl bg-rose-500/15 border border-rose-500/35 text-xs text-rose-200 flex items-start gap-2">
+            <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-semibold text-rose-300">Public Keys Changed!</div>
+              <div className="text-[11px] opacity-90 mt-0.5">
+                Previous: <span className="font-mono">{keyChange.previousFingerprint}</span> → New:{' '}
+                <span className="font-mono">{keyChange.newFingerprint}</span>. Only trust if @{peer.username} created a new account or rotated keys.
+              </div>
+            </div>
+          </div>
+        ) : verifiedLocally ? (
+          <div className="mb-3 px-3 py-2 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-xs text-emerald-300 flex items-center gap-2">
+            <UserCheck className="w-4 h-4 shrink-0" />
+            <span>Fingerprint verified &amp; pinned on this device</span>
+          </div>
+        ) : null}
 
         <div className="grid grid-cols-4 gap-2 p-3.5 rounded-2xl bg-[var(--tg-surface)] border border-[var(--tg-border)] font-mono text-sm font-semibold text-center tracking-wider mb-3 tabular-nums">
           {blocks.map((b, i) => (
@@ -393,23 +431,34 @@ export const SafetyNumberModal: React.FC<{
           </div>
         </div>
 
-        <div className="flex items-center justify-between gap-2 mt-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 mt-4">
           <button
             type="button"
             onClick={copySafetyNumber}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[var(--tg-surface)] hover:bg-[var(--tg-surface-hover)] text-xs font-semibold cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--tg-surface)] hover:bg-[var(--tg-surface-hover)] text-xs font-semibold cursor-pointer"
           >
             {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
             {copied ? 'Copied' : 'Copy Digits'}
           </button>
 
-          <button
-            type="button"
-            onClick={onClose}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--tg-accent)] text-white text-xs font-semibold cursor-pointer"
-          >
-            <UserCheck className="w-3.5 h-3.5" /> Done
-          </button>
+          <div className="flex items-center gap-2">
+            {(!verifiedLocally || keyChange) && (
+              <button
+                type="button"
+                onClick={() => void markKeyVerified()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-white text-xs font-semibold cursor-pointer"
+              >
+                <UserCheck className="w-3.5 h-3.5" /> {keyChange ? 'Accept & Pin Key' : 'Mark Verified'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--tg-accent)] text-white text-xs font-semibold cursor-pointer"
+            >
+              Done
+            </button>
+          </div>
         </div>
       </motion.div>
     </div>

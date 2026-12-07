@@ -17,6 +17,7 @@ import {
 } from './hooks/useScreenPrivacy';
 import { apiFetch } from './lib/api';
 import { decryptMessageEnvelope } from './lib/crypto';
+import { verifyOrPinPeerKey } from './lib/keyPinning';
 import { registerServiceWorkerAndPush } from './lib/pushClient';
 import { isRealtimeConfigured } from './lib/supabaseClient';
 import { useAppStore } from './store/useAppStore';
@@ -134,10 +135,14 @@ export function App() {
         records.map(async (r) => {
           const senderPub =
             r.senderId === user.id ? user.signingPublicKey : conv.peer.signingPublicKey;
+          const senderIdPub =
+            r.senderId === user.id ? user.identityPublicKey : conv.peer.identityPublicKey;
           try {
             const dec = await decryptMessageEnvelope({
               conversationKey: convKey,
               senderSigningPublicKeyBase64: senderPub,
+              myIdentityPrivateKeyBase64: privateKeys.identityPrivateKey,
+              senderIdentityPublicKeyBase64: senderIdPub,
               record: r,
             });
             return { ...r, decrypted: dec.payload, signatureValid: dec.signatureValid };
@@ -173,6 +178,17 @@ export function App() {
 
       const hydrated = await Promise.all(
         convRes.conversations.map(async (c) => {
+          const pinRes = await verifyOrPinPeerKey(user.id, c.peer);
+          if (pinRes.status === 'changed') {
+            useAppStore.getState().setPeerKeyChange(c.peer.id, {
+              previousFingerprint: pinRes.previousFingerprint,
+              newFingerprint: pinRes.newFingerprint,
+              detectedAt: Date.now(),
+            });
+          } else if (pinRes.status === 'ok') {
+            useAppStore.getState().setPeerKeyChange(c.peer.id, null);
+          }
+
           if (!c.lastMessage) return c;
           const [decLast] = await decryptRecordsForConv(c, [c.lastMessage]);
           if (

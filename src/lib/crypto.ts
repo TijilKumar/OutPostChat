@@ -298,6 +298,77 @@ export async function computeSafetyNumber(
   return blocks;
 }
 
+async function deriveV2WrapKey(
+  sharedSecretA: Uint8Array,
+  sharedSecretB: Uint8Array,
+  aad: string,
+  infoLabel: string
+): Promise<CryptoKey> {
+  const combined = new Uint8Array(sharedSecretA.length + sharedSecretB.length);
+  combined.set(sharedSecretA, 0);
+  combined.set(sharedSecretB, sharedSecretA.length);
+  try {
+    const ikm = await crypto.subtle.importKey(
+      'raw',
+      toArrayBuffer(combined),
+      'HKDF',
+      false,
+      ['deriveKey']
+    );
+    return await crypto.subtle.deriveKey(
+      {
+        name: 'HKDF',
+        hash: 'SHA-256',
+        salt: toArrayBuffer(utf8Bytes(aad)),
+        info: toArrayBuffer(utf8Bytes(infoLabel)),
+      },
+      ikm,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt']
+    );
+  } finally {
+    combined.fill(0);
+  }
+}
+
+async function wrapRawAesKey(wrapKey: CryptoKey, rawMsgKey: Uint8Array, aad: string): Promise<string> {
+  const wrapIv = randomBytes(12);
+  const ctBuf = await crypto.subtle.encrypt(
+    {
+      name: 'AES-GCM',
+      iv: toArrayBuffer(wrapIv),
+      additionalData: toArrayBuffer(utf8Bytes(aad)),
+    },
+    wrapKey,
+    toArrayBuffer(rawMsgKey)
+  );
+  const ctBytes = new Uint8Array(ctBuf);
+  const out = new Uint8Array(wrapIv.length + ctBytes.length);
+  out.set(wrapIv, 0);
+  out.set(ctBytes, wrapIv.length);
+  return toBase64(out);
+}
+
+async function unwrapRawAesKey(wrapKey: CryptoKey, packedB64: string, aad: string): Promise<Uint8Array> {
+  const packed = fromBase64(packedB64);
+  if (packed.length <= 12) {
+    throw new Error('Invalid wrapped key length');
+  }
+  const wrapIv = packed.subarray(0, 12);
+  const ctBytes = packed.subarray(12);
+  const plainBuf = await crypto.subtle.decrypt(
+    {
+      name: 'AES-GCM',
+      iv: toArrayBuffer(wrapIv),
+      additionalData: toArrayBuffer(utf8Bytes(aad)),
+    },
+    wrapKey,
+    toArrayBuffer(ctBytes)
+  );
+  return new Uint8Array(plainBuf);
+}
+
 export async function encryptMessageEnvelope(params: {
   conversationKey: CryptoKey;
   signingPrivateKeyBase64: string;
@@ -305,32 +376,96 @@ export async function encryptMessageEnvelope(params: {
   senderId: string;
   clientMsgId: string;
   payload: DecryptedMessagePayload;
+  myIdentityPrivateKeyBase64?: string;
+  peerIdentityPublicKeyBase64?: string;
 }): Promise<{
   ciphertext: string;
   iv: string;
   aad: string;
   signature: string;
 }> {
-  const { conversationKey, signingPrivateKeyBase64, conversationId, senderId, clientMsgId, payload } =
-    params;
+  const {
+    conversationKey,
+    signingPrivateKeyBase64,
+    conversationId,
+    senderId,
+    clientMsgId,
+    payload,
+    myIdentityPrivateKeyBase64,
+    peerIdentityPublicKeyBase64,
+  } = params;
 
   const iv = randomBytes(12);
   const aad = `${conversationId}:${senderId}:${clientMsgId}`;
   const plaintext = utf8Bytes(JSON.stringify(payload));
+  let ciphertext: string;
 
-  const ctBuf = await crypto.subtle.encrypt(
-    {
-      name: 'AES-GCM',
-      iv: toArrayBuffer(iv),
-      additionalData: toArrayBuffer(utf8Bytes(aad)),
-    },
-    conversationKey,
-    toArrayBuffer(plaintext)
-  );
+  if (myIdentityPrivateKeyBase64 && peerIdentityPublicKeyBase64) {
+    const msgKeyRaw = randomBytes(32);
+    const ephPriv = x25519.utils.randomPrivateKey();
+    const myPriv = fromBase64(myIdentityPrivateKeyBase64);
+    const peerPub = fromBase64(peerIdentityPublicKeyBase64);
+    const myPub = x25519.getPublicKey(myPriv);
+    const ephPub = x25519.getPublicKey(ephPriv);
 
-  const ciphertext = toBase64(new Uint8Array(ctBuf));
+    const sStaticPeer = x25519.getSharedSecret(myPriv, peerPub);
+    const sEphPeer = x25519.getSharedSecret(ephPriv, peerPub);
+    const sStaticSelf = x25519.getSharedSecret(myPriv, myPub);
+    const sEphSelf = x25519.getSharedSecret(ephPriv, myPub);
+
+    // Zeroize ephemeral & identity private bytes immediately after ECDH
+    ephPriv.fill(0);
+    myPriv.fill(0);
+
+    try {
+      const [wrapKeyPeer, wrapKeySelf, msgAesKey] = await Promise.all([
+        deriveV2WrapKey(sStaticPeer, sEphPeer, aad, 'OutPostChat-WrapPeer-v2'),
+        deriveV2WrapKey(sStaticSelf, sEphSelf, aad, 'OutPostChat-WrapSelf-v2'),
+        crypto.subtle.importKey(
+          'raw',
+          toArrayBuffer(msgKeyRaw),
+          { name: 'AES-GCM', length: 256 },
+          false,
+          ['encrypt']
+        ),
+      ]);
+
+      const [wrapPeerB64, wrapSelfB64, ctBuf] = await Promise.all([
+        wrapRawAesKey(wrapKeyPeer, msgKeyRaw, aad),
+        wrapRawAesKey(wrapKeySelf, msgKeyRaw, aad),
+        crypto.subtle.encrypt(
+          {
+            name: 'AES-GCM',
+            iv: toArrayBuffer(iv),
+            additionalData: toArrayBuffer(utf8Bytes(aad)),
+          },
+          msgAesKey,
+          toArrayBuffer(plaintext)
+        ),
+      ]);
+
+      ciphertext = `v2:${toBase64(ephPub)}:${wrapPeerB64}:${wrapSelfB64}:${toBase64(new Uint8Array(ctBuf))}`;
+    } finally {
+      msgKeyRaw.fill(0);
+      sStaticPeer.fill(0);
+      sEphPeer.fill(0);
+      sStaticSelf.fill(0);
+      sEphSelf.fill(0);
+    }
+  } else {
+    const ctBuf = await crypto.subtle.encrypt(
+      {
+        name: 'AES-GCM',
+        iv: toArrayBuffer(iv),
+        additionalData: toArrayBuffer(utf8Bytes(aad)),
+      },
+      conversationKey,
+      toArrayBuffer(plaintext)
+    );
+    ciphertext = toBase64(new Uint8Array(ctBuf));
+  }
+
   const ivB64 = toBase64(iv);
-
   const signedContent = utf8Bytes(`${aad}|${ivB64}|${ciphertext}`);
   const sigBytes = ed25519.sign(signedContent, fromBase64(signingPrivateKeyBase64));
 
@@ -345,12 +480,20 @@ export async function encryptMessageEnvelope(params: {
 export async function decryptMessageEnvelope(params: {
   conversationKey: CryptoKey;
   senderSigningPublicKeyBase64: string;
+  myIdentityPrivateKeyBase64?: string;
+  senderIdentityPublicKeyBase64?: string;
   record: Pick<
     EncryptedMessageRecord,
     'conversationId' | 'senderId' | 'clientMsgId' | 'ciphertext' | 'iv' | 'aad' | 'signature'
   >;
 }): Promise<{ payload: DecryptedMessagePayload; signatureValid: boolean }> {
-  const { conversationKey, senderSigningPublicKeyBase64, record } = params;
+  const {
+    conversationKey,
+    senderSigningPublicKeyBase64,
+    myIdentityPrivateKeyBase64,
+    senderIdentityPublicKeyBase64,
+    record,
+  } = params;
 
   const expectedAad = `${record.conversationId}:${record.senderId}:${record.clientMsgId}`;
   if (record.aad !== expectedAad) {
@@ -368,15 +511,81 @@ export async function decryptMessageEnvelope(params: {
     throw new Error('Ed25519 message signature verification failed');
   }
 
-  const plainBuf = await crypto.subtle.decrypt(
-    {
-      name: 'AES-GCM',
-      iv: toArrayBuffer(fromBase64(record.iv)),
-      additionalData: toArrayBuffer(utf8Bytes(record.aad)),
-    },
-    conversationKey,
-    toArrayBuffer(fromBase64(record.ciphertext))
-  );
+  let plainBuf: ArrayBuffer;
+
+  if (record.ciphertext.startsWith('v2:')) {
+    if (!myIdentityPrivateKeyBase64 || !senderIdentityPublicKeyBase64) {
+      throw new Error('Missing identity key context for v2 ephemeral envelope');
+    }
+    const segments = record.ciphertext.split(':');
+    if (segments.length !== 5) {
+      throw new Error('Malformed v2 encrypted envelope');
+    }
+    const [, ephPubB64, wrapPeerB64, wrapSelfB64, ctB64] = segments;
+
+    const myPriv = fromBase64(myIdentityPrivateKeyBase64);
+    const myPub = x25519.getPublicKey(myPriv);
+    const senderPub = fromBase64(senderIdentityPublicKeyBase64);
+    const ephPub = fromBase64(ephPubB64);
+
+    const sStaticPeer = x25519.getSharedSecret(myPriv, senderPub);
+    const sEph = x25519.getSharedSecret(myPriv, ephPub);
+    const sStaticSelf = x25519.getSharedSecret(myPriv, myPub);
+    myPriv.fill(0);
+
+    let msgKeyRaw: Uint8Array | null = null;
+    try {
+      try {
+        const wrapKeyPeer = await deriveV2WrapKey(
+          sStaticPeer,
+          sEph,
+          record.aad,
+          'OutPostChat-WrapPeer-v2'
+        );
+        msgKeyRaw = await unwrapRawAesKey(wrapKeyPeer, wrapPeerB64, record.aad);
+      } catch {
+        const wrapKeySelf = await deriveV2WrapKey(
+          sStaticSelf,
+          sEph,
+          record.aad,
+          'OutPostChat-WrapSelf-v2'
+        );
+        msgKeyRaw = await unwrapRawAesKey(wrapKeySelf, wrapSelfB64, record.aad);
+      }
+
+      const msgAesKey = await crypto.subtle.importKey(
+        'raw',
+        toArrayBuffer(msgKeyRaw),
+        { name: 'AES-GCM', length: 256 },
+        false,
+        ['decrypt']
+      );
+      plainBuf = await crypto.subtle.decrypt(
+        {
+          name: 'AES-GCM',
+          iv: toArrayBuffer(fromBase64(record.iv)),
+          additionalData: toArrayBuffer(utf8Bytes(record.aad)),
+        },
+        msgAesKey,
+        toArrayBuffer(fromBase64(ctB64))
+      );
+    } finally {
+      msgKeyRaw?.fill(0);
+      sStaticPeer.fill(0);
+      sEph.fill(0);
+      sStaticSelf.fill(0);
+    }
+  } else {
+    plainBuf = await crypto.subtle.decrypt(
+      {
+        name: 'AES-GCM',
+        iv: toArrayBuffer(fromBase64(record.iv)),
+        additionalData: toArrayBuffer(utf8Bytes(record.aad)),
+      },
+      conversationKey,
+      toArrayBuffer(fromBase64(record.ciphertext))
+    );
+  }
 
   const payload = JSON.parse(bytesToUtf8(new Uint8Array(plainBuf))) as DecryptedMessagePayload;
   return { payload, signatureValid };

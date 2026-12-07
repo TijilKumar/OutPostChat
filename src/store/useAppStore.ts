@@ -32,6 +32,10 @@ interface AppState {
   onlineUserIds: Record<string, boolean>;
   pinnedConvIds: Record<string, boolean>;
   mutedConvIds: Record<string, boolean>;
+  keyChangesByPeerId: Record<
+    string,
+    { previousFingerprint: string; newFingerprint: string; detectedAt: number }
+  >;
 
   // Derived conversation keys cached in memory ONLY (never persisted to disk)
   conversationKeys: Record<string, CryptoKey>;
@@ -68,6 +72,10 @@ interface AppState {
   setOnlineUsers: (map: Record<string, boolean>) => void;
   togglePinConversation: (convId: string) => void;
   toggleMuteConversation: (convId: string) => void;
+  setPeerKeyChange: (
+    peerId: string,
+    change: { previousFingerprint: string; newFingerprint: string; detectedAt: number } | null
+  ) => void;
   setConversationKey: (convId: string, key: CryptoKey) => void;
   setTheme: (theme: ThemeMode) => void;
   setWallpaper: (wallpaper: WallpaperStyle) => void;
@@ -113,6 +121,7 @@ export const useAppStore = create<AppState>((set) => ({
   onlineUserIds: {},
   pinnedConvIds: {},
   mutedConvIds: {},
+  keyChangesByPeerId: {},
   conversationKeys: {},
 
   theme: readInitialTheme(),
@@ -273,6 +282,17 @@ export const useAppStore = create<AppState>((set) => ({
       },
     })),
 
+  setPeerKeyChange: (peerId, change) =>
+    set((s) => {
+      const next = { ...s.keyChangesByPeerId };
+      if (!change) {
+        delete next[peerId];
+      } else {
+        next[peerId] = change;
+      }
+      return { keyChangesByPeerId: next };
+    }),
+
   setConversationKey: (convId, key) =>
     set((s) => ({
       conversationKeys: {
@@ -334,6 +354,7 @@ export const useAppStore = create<AppState>((set) => ({
       activeConversationId: null,
       messagesByConv: {},
       typingByConv: {},
+      keyChangesByPeerId: {},
       conversationKeys: {},
       activeCall: null,
       activeView: 'chat',

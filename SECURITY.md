@@ -15,18 +15,20 @@ Upon account creation in the browser:
 2. **Signature Keypair (Ed25519):** Generated locally via `@noble/curves/ed25519` (`ed25519`).
 3. **Password Key Derivation (KEK):**
    - A 16-byte random `key_salt` is generated via `crypto.getRandomValues`.
-   - The client derives a 256-bit Key Encryption Key (KEK) from the user's password and `key_salt` using **Argon2id** (`m=32768 KiB`, `t=3`, `p=1`).
+   - The client derives a 256-bit Key Encryption Key (KEK) from the user's password and `key_salt` using **Argon2id** (`m=16384 KiB` / 16 MiB, `t=3`, `p=1`).
 4. **Private Key Protection:**
    - `{ identityPrivateKey, signingPrivateKey }` is encrypted client-side with **AES-256-GCM** using the Argon2id-derived KEK and a random 12-byte IV.
    - Only `{ identityPublicKey, signingPublicKey, encryptedPrivateKeys, keySalt }` is transmitted to the server. Plaintext private keys **never** leave the browser.
-5. **Zero-Knowledge Auth Proof:**
-   - Before sending credentials for signup or login, the browser derives a domain-separated `authProof = SHA-256("outpostchat-auth-v1:" + username + ":" + password)` (or PBKDF2 domain-separated proof). The raw password is never transmitted even in TLS payloads, and the server hashes `authProof` again with **Argon2id** before storage.
+5. **Domain-Separated Auth Proof & Single-Use Login Challenge:**
+   - Before sending credentials for signup or login, the browser derives a domain-separated `authProof = PBKDF2-SHA256(password, "outpostchat-auth-v1:" + username, 100000)`. The raw password is never transmitted even in TLS payloads, and the server hashes `authProof` again with **Argon2id** (`m=16384 KiB`, `t=3`, `p=1`) before storage.
+   - Login requests fetch a single-use HMAC-signed challenge nonce from `GET /api/auth/challenge` (90s TTL, atomically burned on verification via Upstash Redis or server memory) to prevent captured login payload replay.
 
-### 2.2 Conversation Session Key Derivation
-For any 1-on-1 conversation between Alice (`id_A`) and Bob (`id_B`):
-1. Compute `sharedSecret = X25519(priv_A, pub_B)`.
-2. Order participant UUIDs lexicographically: `sortedSalt = UTF8(min(id_A, id_B) + ":" + max(id_A, id_B))`.
-3. Derive a 256-bit `conversationKey` using **HKDF-SHA256** (`info = "OutPostChat-Conversation-AES256GCM-v1"`, `salt = sortedSalt`).
+### 2.2 Per-Message Ephemeral Key Isolation & TOFU Key Pinning
+1. **Per-Message Ephemeral X25519 Key Isolation (`v2` Envelope):**
+   - Each message generates a fresh 256-bit random message key (`msgKey`) and a fresh ephemeral **X25519** keypair (`ephPriv` / `ephPub`), combines static + ephemeral ECDH shared secrets via **HKDF-SHA256** (`salt = aad`, `OutPostChat-WrapPeer-v2` / `OutPostChat-WrapSelf-v2`) to wrap `msgKey`, and immediately zeroizes ephemeral and intermediate key buffers (`fill(0)`).
+   - Legacy `v1` envelopes using static `X25519(priv_A, pub_B)` + **HKDF-SHA256** (`OutPostChat-Conversation-AES256GCM-v1`) remain supported for backward compatibility.
+2. **TOFU Public-Key Pinning & Change Detection:**
+   - Clients pin each peer's `identityPublicKey` + `signingPublicKey` SHA-256 fingerprint locally (`outpost_key_pins_v1:<userId>`) on first contact, surface an in-chat warning banner if a peer's public keys ever change, and let users verify & pin the 60-digit Safety Number fingerprint out of band.
 
 ### 2.3 Message & Media Encryption
 - **Cipher:** `AES-256-GCM` via native Web Crypto API (`crypto.subtle`).
@@ -58,5 +60,13 @@ For any 1-on-1 conversation between Alice (`id_A`) and Bob (`id_B`):
 
 ---
 
-## 4. Reporting Vulnerabilities
+## 4. Known Boundaries & Web E2EE Limitations
+- **Browser JS Delivery Trust:** Like all web-based E2EE apps, client JavaScript is served by the hosting provider/CDN. OutPostChat prevents database, storage, and passive relay access to plaintext, but cannot cryptographically defend against a maliciously modified frontend bundle served by the origin operator.
+- **Metadata Visibility:** The server requires operational metadata to route and rate-limit traffic: participant UUIDs, message timestamps, ciphertext byte sizes, read/delivery states, reactions, and HMAC-hashed client IPs (for abuse bans).
+- **Forward Secrecy Scope:** `v2` envelopes isolate every message under an ephemeral X25519 keypair + random 256-bit message key; however, because browser clients re-derive history on fresh logins from their password-wrapped identity key without device-local ratchet state or rotating offline one-time prekeys (`X3DH`), compromise of a user's long-term identity key + password still affects stored history until the 36-hour purge executes.
+- **Auth Proof Model:** Single-use server challenges prevent replay of captured login requests, while a future PAKE migration (e.g., OPAQUE) is required to eliminate sending the deterministic PBKDF2 proof inside the initial TLS login request.
+
+---
+
+## 5. Reporting Vulnerabilities
 Please open a private security advisory or contact the maintainer directly. Do not publish unpatched exploits targeting active deployments.

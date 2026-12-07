@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { argon2idAsync } from '@noble/hashes/argon2';
 import { ed25519, x25519 } from '@noble/curves/ed25519';
+import { Redis } from '@upstash/redis';
 import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from './supabase';
 
 export const SESSION_COOKIE = 'outpost_session';
@@ -11,7 +12,80 @@ const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
 const globalSecrets = globalThis as unknown as {
   __devSessionSecret?: string;
   __devCsrfSecret?: string;
+  __usedLoginChallenges?: Map<string, number>;
+  __challengeRedis?: Redis;
 };
+
+function getChallengeRedis(): Redis | null {
+  const url = process.env.UPSTASH_REDIS_REST_URL;
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN;
+  if (
+    !url ||
+    !token ||
+    url.includes('your-redis-instance') ||
+    token.includes('your-upstash-redis-rest-token')
+  ) {
+    return null;
+  }
+  if (!globalSecrets.__challengeRedis) {
+    globalSecrets.__challengeRedis = new Redis({ url, token });
+  }
+  return globalSecrets.__challengeRedis;
+}
+
+export async function issueLoginChallenge(): Promise<{
+  challengeToken: string;
+  expiresAt: number;
+}> {
+  const challengeId = crypto.randomUUID();
+  const expiresAt = Date.now() + 90_000;
+  const sig = hmacSha256Hex(getSessionSecret(), `login-chal:${challengeId}:${expiresAt}`);
+  const challengeToken = `${challengeId}.${expiresAt}.${sig}`;
+
+  const redis = getChallengeRedis();
+  if (redis) {
+    await redis.set(`outpost:chal:${challengeId}`, '1', { ex: 90 });
+  }
+
+  return { challengeToken, expiresAt };
+}
+
+export async function consumeLoginChallenge(challengeToken: string): Promise<boolean> {
+  const parts = challengeToken.split('.');
+  if (parts.length !== 3) return false;
+  const [challengeId, expStr, sig] = parts;
+  if (!/^[0-9a-f-]{36}$/i.test(challengeId)) return false;
+  const expiresAt = Number(expStr);
+  if (!Number.isFinite(expiresAt) || expiresAt <= Date.now() || expiresAt > Date.now() + 120_000) {
+    return false;
+  }
+
+  const expectedSig = hmacSha256Hex(getSessionSecret(), `login-chal:${challengeId}:${expStr}`);
+  const a = Buffer.from(sig, 'utf8');
+  const b = Buffer.from(expectedSig, 'utf8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return false;
+  }
+
+  const redis = getChallengeRedis();
+  if (redis) {
+    const deleted = await redis.del(`outpost:chal:${challengeId}`);
+    return deleted === 1;
+  }
+
+  if (!globalSecrets.__usedLoginChallenges) {
+    globalSecrets.__usedLoginChallenges = new Map();
+  }
+  const now = Date.now();
+  for (const [id, exp] of globalSecrets.__usedLoginChallenges.entries()) {
+    if (exp <= now) globalSecrets.__usedLoginChallenges.delete(id);
+  }
+  if (globalSecrets.__usedLoginChallenges.has(challengeId)) {
+    return false;
+  }
+  globalSecrets.__usedLoginChallenges.set(challengeId, expiresAt);
+  return true;
+}
 
 function getSessionSecret(): string {
   if (process.env.SESSION_HMAC_SECRET) return process.env.SESSION_HMAC_SECRET;

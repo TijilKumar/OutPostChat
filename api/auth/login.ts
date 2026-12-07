@@ -3,6 +3,7 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { z } from 'zod';
 import { checkRateLimit } from '../_lib/ratelimit';
 import {
+  consumeLoginChallenge,
   createSessionTokens,
   DUMMY_ARGON2_HASH,
   ensureBlazeSeeded,
@@ -21,6 +22,7 @@ const loginSchema = z
       .toLowerCase()
       .regex(/^[a-z0-9_]{3,24}$/),
     authProof: z.string().min(32).max(128),
+    challengeToken: z.string().min(20).max(220).optional(),
   })
   .strict();
 
@@ -45,7 +47,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(400).json({ error: 'Invalid credentials format' });
   }
 
-  const { username, authProof } = parsed.data;
+  const { username, authProof, challengeToken } = parsed.data;
+  if (challengeToken) {
+    const challengeOk = await consumeLoginChallenge(challengeToken);
+    if (!challengeOk) {
+      return res.status(403).json({ error: 'Login challenge expired or already used' });
+    }
+  }
   const now = new Date().toISOString();
 
   if (isSupabaseConfigured()) {

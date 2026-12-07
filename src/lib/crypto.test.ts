@@ -72,6 +72,48 @@ describe('Zero-Knowledge Client Cryptography (src/lib/crypto.ts)', () => {
     expect(safetyA).toHaveLength(12);
 
     const clientMsgId = 'msg-0001';
+    const env1 = await encryptMessageEnvelope({
+      conversationKey: keyAlice,
+      signingPrivateKeyBase64: alice.privateKeys.signingPrivateKey,
+      myIdentityPrivateKeyBase64: alice.privateKeys.identityPrivateKey,
+      peerIdentityPublicKeyBase64: bob.identityPublicKey,
+      conversationId: convId,
+      senderId: aliceId,
+      clientMsgId: 'msg-ephemeral-1',
+      payload: { kind: 'text', text: 'Same plaintext', sentAt: 1700000000 },
+    });
+    const env2 = await encryptMessageEnvelope({
+      conversationKey: keyAlice,
+      signingPrivateKeyBase64: alice.privateKeys.signingPrivateKey,
+      myIdentityPrivateKeyBase64: alice.privateKeys.identityPrivateKey,
+      peerIdentityPublicKeyBase64: bob.identityPublicKey,
+      conversationId: convId,
+      senderId: aliceId,
+      clientMsgId: 'msg-ephemeral-2',
+      payload: { kind: 'text', text: 'Same plaintext', sentAt: 1700000000 },
+    });
+    expect(env1.ciphertext.startsWith('v2:')).toBe(true);
+    expect(env1.ciphertext.split(':')[1]).not.toBe(env2.ciphertext.split(':')[1]);
+
+    // Both recipient (Bob) and sender (Alice) can decrypt v2 ephemeral envelope
+    const decBob = await decryptMessageEnvelope({
+      conversationKey: keyBob,
+      senderSigningPublicKeyBase64: alice.signingPublicKey,
+      myIdentityPrivateKeyBase64: bob.privateKeys.identityPrivateKey,
+      senderIdentityPublicKeyBase64: alice.identityPublicKey,
+      record: { conversationId: convId, senderId: aliceId, clientMsgId: 'msg-ephemeral-1', ...env1 },
+    });
+    const decAliceSelf = await decryptMessageEnvelope({
+      conversationKey: keyAlice,
+      senderSigningPublicKeyBase64: alice.signingPublicKey,
+      myIdentityPrivateKeyBase64: alice.privateKeys.identityPrivateKey,
+      senderIdentityPublicKeyBase64: alice.identityPublicKey,
+      record: { conversationId: convId, senderId: aliceId, clientMsgId: 'msg-ephemeral-1', ...env1 },
+    });
+    expect(decBob.payload.text).toBe('Same plaintext');
+    expect(decAliceSelf.payload.text).toBe('Same plaintext');
+
+    // Legacy v1 envelope still decrypts
     const env = await encryptMessageEnvelope({
       conversationKey: keyAlice,
       signingPrivateKeyBase64: alice.privateKeys.signingPrivateKey,
