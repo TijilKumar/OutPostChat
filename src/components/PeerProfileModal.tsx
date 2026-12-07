@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
+import { isPeerKeyVerifiedLocally } from '../lib/keyPinning';
 import type { ChatMessage, ConversationSummary, PublicUser } from '../types';
 import { Avatar } from './Avatar';
 import { renderSafeText } from './MessageBubble';
@@ -75,11 +76,22 @@ export const PeerProfileModal: React.FC<PeerProfileModalProps> = ({
   onMentionClick,
 }) => {
   const peer = conversation.peer;
+  const user = useAppStore((s) => s.user);
   const mutedConvIds = useAppStore((s) => s.mutedConvIds);
+  const keyChangesByPeerId = useAppStore((s) => s.keyChangesByPeerId);
+  const verifiedPinsVersion = useAppStore((s) => s.verifiedPinsVersion);
   const toggleMuteConversation = useAppStore((s) => s.toggleMuteConversation);
   const pushToast = useAppStore((s) => s.pushToast);
 
   const isMuted = Boolean(mutedConvIds[conversation.id]);
+  const isKeyChanged = Boolean(keyChangesByPeerId[peer.id]);
+  const isKeyVerified = Boolean(
+    user &&
+      !conversation.isBot &&
+      !isKeyChanged &&
+      verifiedPinsVersion >= 0 &&
+      isPeerKeyVerifiedLocally(user.id, peer)
+  );
   const [copiedUser, setCopiedUser] = useState(false);
   const [timerPickerOpen, setTimerPickerOpen] = useState(false);
   const [sharedTab, setSharedTab] = useState<'media' | 'files' | 'voice'>('media');
@@ -378,14 +390,42 @@ export const PeerProfileModal: React.FC<PeerProfileModalProps> = ({
                 >
                   <div>
                     <div className="text-[13px] font-medium flex items-center gap-1.5">
-                      <Lock className="w-3.5 h-3.5 text-emerald-400" />
-                      Encryption & Safety Number
+                      <Lock
+                        className={`w-3.5 h-3.5 ${
+                          isKeyChanged
+                            ? 'text-rose-400'
+                            : isKeyVerified
+                            ? 'text-emerald-400'
+                            : 'text-amber-400'
+                        }`}
+                      />
+                      Encryption &amp; Safety Number
                     </div>
-                    <div className="text-[11px] text-emerald-400/90">
-                      X25519 + AES-256-GCM • Verify keys
+                    <div
+                      className={`text-[11px] ${
+                        isKeyChanged
+                          ? 'text-rose-400'
+                          : isKeyVerified
+                          ? 'text-emerald-400/90'
+                          : 'text-amber-300/90'
+                      }`}
+                    >
+                      {isKeyChanged
+                        ? 'Keys changed — tap to verify'
+                        : isKeyVerified
+                        ? 'Double Ratchet • Verified out-of-band'
+                        : 'Double Ratchet • Unverified first contact (TOFU)'}
                     </div>
                   </div>
-                  <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <ShieldCheck
+                    className={`w-4 h-4 shrink-0 ${
+                      isKeyChanged
+                        ? 'text-rose-400'
+                        : isKeyVerified
+                        ? 'text-emerald-400'
+                        : 'text-amber-400'
+                    }`}
+                  />
                 </button>
               </>
             )}

@@ -1,48 +1,57 @@
 import crypto from 'node:crypto';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { z } from 'zod';
+import { computeServerSrpProofs } from '../../src/lib/srp';
 import { sendPrivacySafePush } from '../_lib/push';
 import { checkRateLimit } from '../_lib/ratelimit';
 import { MAX_RETENTION_MS } from '../_lib/retention';
 import {
+  openAndConsumeSrpSession,
   requireBlazeAdmin,
   verifyBase32Totp,
   verifyCsrfAndOrigin,
-  verifyPasswordArgon2id,
 } from '../_lib/security';
 import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from '../_lib/supabase';
+
+const reauthSrpSchema = z
+  .object({
+    A: z.string().regex(/^[0-9a-f]{768}$/i),
+    M1: z.string().regex(/^[0-9a-f]{64}$/i),
+    srpSessionToken: z.string().min(40).max(8192),
+  })
+  .strict();
 
 const adminActionSchema = z.discriminatedUnion('action', [
   z.object({
     action: z.literal('ban_user'),
     targetUsername: z.string().trim().toLowerCase().min(3).max(24),
     reason: z.string().trim().max(200).optional(),
-    reauthProof: z.string().min(32).max(128),
+    reauthSrp: reauthSrpSchema,
     totpCode: z.string().optional(),
   }),
   z.object({
     action: z.literal('unban_user'),
     targetUsername: z.string().trim().toLowerCase().min(3).max(24),
-    reauthProof: z.string().min(32).max(128),
+    reauthSrp: reauthSrpSchema,
     totpCode: z.string().optional(),
   }),
   z.object({
     action: z.literal('force_logout'),
     targetUsername: z.string().trim().toLowerCase().min(3).max(24),
-    reauthProof: z.string().min(32).max(128),
+    reauthSrp: reauthSrpSchema,
     totpCode: z.string().optional(),
   }),
   z.object({
     action: z.literal('ban_ip_hash'),
     ipHash: z.string().trim().regex(/^[a-f0-9]{64}$/i, 'Invalid SHA/HMAC IP hash'),
     reason: z.string().trim().max(200).optional(),
-    reauthProof: z.string().min(32).max(128),
+    reauthSrp: reauthSrpSchema,
     totpCode: z.string().optional(),
   }),
   z.object({
     action: z.literal('unban_identifier'),
     banId: z.string().uuid(),
-    reauthProof: z.string().min(32).max(128),
+    reauthSrp: reauthSrpSchema,
     totpCode: z.string().optional(),
   }),
   z.object({
@@ -50,16 +59,39 @@ const adminActionSchema = z.discriminatedUnion('action', [
     maintenanceMode: z.boolean().optional(),
     registrationOpen: z.boolean().optional(),
     broadcastBanner: z.string().max(280).optional(),
-    reauthProof: z.string().min(32).max(128),
+    reauthSrp: reauthSrpSchema,
     totpCode: z.string().optional(),
   }),
   z.object({
     action: z.literal('send_bot_announcement'),
     text: z.string().trim().min(1).max(1000),
-    reauthProof: z.string().min(32).max(128),
+    reauthSrp: reauthSrpSchema,
     totpCode: z.string().optional(),
   }),
 ]);
+
+async function verifyBlazeSrpReauth(reauthSrp: z.infer<typeof reauthSrpSchema>): Promise<boolean> {
+  const AHex = reauthSrp.A.toLowerCase();
+  const M1Hex = reauthSrp.M1.toLowerCase();
+  const srpSession = await openAndConsumeSrpSession(reauthSrp.srpSessionToken, 'blaze', AHex);
+  if (!srpSession) return false;
+  try {
+    const proofs = await computeServerSrpProofs({
+      username: 'blaze',
+      srpSaltHex: srpSession.srpSalt,
+      srpVerifierHex: srpSession.srpVerifier,
+      AHex: srpSession.AHex,
+      bHex: srpSession.bHex,
+      BHex: srpSession.BHex,
+    });
+    return crypto.timingSafeEqual(
+      Buffer.from(M1Hex, 'hex'),
+      Buffer.from(proofs.M1Hex, 'hex')
+    );
+  } catch {
+    return false;
+  }
+}
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'POST') {
@@ -94,18 +126,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   const now = new Date().toISOString();
+  const reauthOk = await verifyBlazeSrpReauth(body.reauthSrp);
+  if (!reauthOk) {
+    return res.status(401).json({ error: 'SRP re-authentication failed or challenge expired' });
+  }
 
   if (isSupabaseConfigured()) {
     const sb = getSupabaseAdmin();
-    const { data: adminRow } = await sb
-      .from('users')
-      .select('password_hash')
-      .eq('id', auth.user.id)
-      .single();
-
-    if (!adminRow || !(await verifyPasswordArgon2id(body.reauthProof, adminRow.password_hash))) {
-      return res.status(401).json({ error: 'Re-authentication failed' });
-    }
 
     let targetUsername: string | null = null;
     const metadata: Record<string, unknown> = {};
@@ -211,7 +238,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   // Sandbox
   const db = getSandboxDb();
   const adminRow = db.users.find((u) => u.id === auth.user.id);
-  if (!adminRow || !(await verifyPasswordArgon2id(body.reauthProof, adminRow.password_hash))) {
+  if (!adminRow) {
     return res.status(401).json({ error: 'Re-authentication failed' });
   }
 

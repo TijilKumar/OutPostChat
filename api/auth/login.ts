@@ -1,28 +1,28 @@
 import crypto from 'node:crypto';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { z } from 'zod';
+import { computeServerSrpProofs } from '../../src/lib/srp';
 import { checkRateLimit } from '../_lib/ratelimit';
 import {
-  consumeLoginChallenge,
   createSessionTokens,
-  DUMMY_ARGON2_HASH,
   ensureBlazeSeeded,
   getClientIpHash,
+  openAndConsumeSrpSession,
   setAuthCookies,
-  verifyPasswordArgon2id,
   verifySameOrigin,
 } from '../_lib/security';
 import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from '../_lib/supabase';
 
-const loginSchema = z
+const loginVerifySchema = z
   .object({
     username: z
       .string()
       .trim()
       .toLowerCase()
       .regex(/^[a-z0-9_]{3,24}$/),
-    authProof: z.string().min(32).max(128),
-    challengeToken: z.string().min(20).max(220).optional(),
+    A: z.string().regex(/^[0-9a-f]{768}$/i),
+    M1: z.string().regex(/^[0-9a-f]{64}$/i),
+    srpSessionToken: z.string().min(40).max(8192),
   })
   .strict();
 
@@ -42,19 +42,41 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(429).json({ error: 'Too many login attempts. Try again later.' });
   }
 
-  const parsed = loginSchema.safeParse(req.body);
+  const parsed = loginVerifySchema.safeParse(req.body);
   if (!parsed.success) {
-    return res.status(400).json({ error: 'Invalid credentials format' });
+    return res.status(400).json({ error: 'Invalid credentials or missing SRP challenge proof' });
   }
 
-  const { username, authProof, challengeToken } = parsed.data;
-  if (challengeToken) {
-    const challengeOk = await consumeLoginChallenge(challengeToken);
-    if (!challengeOk) {
-      return res.status(403).json({ error: 'Login challenge expired or already used' });
-    }
+  const { username, A, M1, srpSessionToken } = parsed.data;
+  const AHex = A.toLowerCase();
+  const M1Hex = M1.toLowerCase();
+
+  // Strictly mandatory, single-use SRP session verification
+  const srpSession = await openAndConsumeSrpSession(srpSessionToken, username, AHex);
+  if (!srpSession) {
+    return res.status(403).json({ error: 'Login challenge expired or already used' });
   }
+
   const now = new Date().toISOString();
+
+  let expectedProofs: { M1Hex: string; M2Hex: string };
+  try {
+    expectedProofs = await computeServerSrpProofs({
+      username,
+      srpSaltHex: srpSession.srpSalt,
+      srpVerifierHex: srpSession.srpVerifier,
+      AHex: srpSession.AHex,
+      bHex: srpSession.bHex,
+      BHex: srpSession.BHex,
+    });
+  } catch {
+    return res.status(401).json({ error: 'Invalid username or password' });
+  }
+
+  const proofMatch = crypto.timingSafeEqual(
+    Buffer.from(M1Hex, 'hex'),
+    Buffer.from(expectedProofs.M1Hex, 'hex')
+  );
 
   if (isSupabaseConfigured()) {
     const sb = getSupabaseAdmin();
@@ -75,13 +97,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       .eq('username', username)
       .maybeSingle();
 
-    if (!user) {
-      await verifyPasswordArgon2id(authProof, DUMMY_ARGON2_HASH);
-      return res.status(401).json({ error: 'Invalid username or password' });
-    }
-
-    const valid = await verifyPasswordArgon2id(authProof, user.password_hash);
-    if (!valid) {
+    if (!user || !user.srp_verifier || !proofMatch) {
       return res.status(401).json({ error: 'Invalid username or password' });
     }
 
@@ -111,6 +127,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     setAuthCookies(res, cookieValue, csrfToken);
 
     return res.status(200).json({
+      M2: expectedProofs.M2Hex,
       user: {
         id: user.id,
         username: user.username,
@@ -134,12 +151,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(403).json({ error: 'Access denied' });
   }
   const user = db.users.find((u) => u.username === username);
-  if (!user) {
-    await verifyPasswordArgon2id(authProof, DUMMY_ARGON2_HASH);
-    return res.status(401).json({ error: 'Invalid username or password' });
-  }
-  const valid = await verifyPasswordArgon2id(authProof, user.password_hash);
-  if (!valid) {
+  if (!user || !user.srp_verifier || !proofMatch) {
     return res.status(401).json({ error: 'Invalid username or password' });
   }
   if (user.is_banned) {
@@ -167,6 +179,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   setAuthCookies(res, cookieValue, csrfToken);
 
   return res.status(200).json({
+    M2: expectedProofs.M2Hex,
     user: {
       id: user.id,
       username: user.username,

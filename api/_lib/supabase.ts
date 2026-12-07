@@ -45,6 +45,11 @@ export interface SandboxDb {
     avatar_url: string | null;
     role: 'USER' | 'SUPER_ADMIN';
     password_hash: string;
+    srp_salt: string | null;
+    srp_verifier: string | null;
+    signed_prekey_id: number | null;
+    signed_prekey_public: string | null;
+    signed_prekey_signature: string | null;
     identity_public_key: string;
     signing_public_key: string;
     encrypted_private_keys: string;
@@ -132,6 +137,13 @@ export interface SandboxDb {
     expires_at: string;
     created_at: string;
   }>;
+  user_prekeys: Array<{
+    id: string;
+    user_id: string;
+    key_id: string;
+    public_key: string;
+    created_at: string;
+  }>;
   blobs: Map<string, Uint8Array>;
 }
 
@@ -159,6 +171,7 @@ export function getSandboxDb(): SandboxDb {
       admin_audit_logs: [],
       push_subscriptions: [],
       bot_announcements: [],
+      user_prekeys: [],
       blobs: new Map(),
     };
   }

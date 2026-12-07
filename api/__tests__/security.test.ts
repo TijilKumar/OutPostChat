@@ -7,8 +7,15 @@ import adminTelemetryHandler from '../admin/telemetry';
 import adminActionHandler from '../admin/action';
 import botAnnouncementsHandler from '../bot/announcements';
 import signupHandler from '../auth/signup';
+import loginInitHandler from '../auth/login-init';
 import loginHandler from '../auth/login';
 import challengeHandler from '../auth/challenge';
+import prekeysHandler from '../keys/prekeys';
+import {
+  createSrpEnrollment,
+  finishClientSrpLogin,
+  startClientSrpLogin,
+} from '../../src/lib/srp';
 import conversationsHandler from '../conversations/index';
 import callSignalHandler from '../calls/signal';
 import messagesHandler from '../messages/index';
@@ -83,6 +90,45 @@ function extractCookies(headers: Record<string, string | string[]>): Record<stri
   return cookies;
 }
 
+async function runSrpHandshake(username: string, password: string) {
+  const chalReq = createMockReqRes({
+    method: 'GET',
+    query: { username },
+  });
+  await challengeHandler(chalReq.req, chalReq.res);
+  expect(chalReq.getResult().statusCode).toBe(200);
+  const { challengeToken } = chalReq.getResult().jsonBody as { challengeToken: string };
+
+  const { a, AHex } = await startClientSrpLogin();
+  const initReq = createMockReqRes({
+    method: 'POST',
+    body: { username, A: AHex, challengeToken },
+  });
+  await loginInitHandler(initReq.req, initReq.res);
+  expect(initReq.getResult().statusCode).toBe(200);
+  const { srpSalt, B, srpSessionToken } = initReq.getResult().jsonBody as {
+    srpSalt: string;
+    B: string;
+    srpSessionToken: string;
+  };
+
+  const { M1Hex, expectedM2Hex } = await finishClientSrpLogin({
+    username,
+    password,
+    srpSaltHex: srpSalt,
+    a,
+    AHex,
+    BHex: B,
+  });
+
+  return { A: AHex, M1: M1Hex, expectedM2: expectedM2Hex, srpSessionToken, challengeToken };
+}
+
+const SAMPLE_SRP = {
+  srpSalt: 'a'.repeat(32),
+  srpVerifier: 'b'.repeat(768),
+};
+
 describe('API Hardening, Zero-IDOR, Immutable Username & Blaze 404 Guard', () => {
   beforeEach(() => {
     const db = getSandboxDb();
@@ -92,6 +138,7 @@ describe('API Hardening, Zero-IDOR, Immutable Username & Blaze 404 Guard', () =>
     db.messages = [];
     db.banned_identifiers = [];
     db.admin_audit_logs = [];
+    db.user_prekeys = [];
     process.env.ADMIN_BOOTSTRAP_PASSWORD = 'BlazeSuperStrongPassword99!';
   });
 
@@ -109,7 +156,7 @@ describe('API Hardening, Zero-IDOR, Immutable Username & Blaze 404 Guard', () =>
       body: {
         username: 'blaze',
         displayName: 'Imposter',
-        authProof: 'a'.repeat(44),
+        ...SAMPLE_SRP,
         identityPublicKey: 'b'.repeat(44),
         signingPublicKey: 'c'.repeat(44),
         encryptedPrivateKeys: '{"v":1,"alg":"argon2id-aes256gcm"}',
@@ -125,7 +172,7 @@ describe('API Hardening, Zero-IDOR, Immutable Username & Blaze 404 Guard', () =>
       body: {
         username: 'alice_01',
         displayName: 'Alice',
-        authProof: 'a'.repeat(44),
+        ...SAMPLE_SRP,
         identityPublicKey: 'b'.repeat(44),
         signingPublicKey: 'c'.repeat(44),
         encryptedPrivateKeys: '{"v":1,"alg":"argon2id-aes256gcm"}',
@@ -163,7 +210,7 @@ describe('API Hardening, Zero-IDOR, Immutable Username & Blaze 404 Guard', () =>
         body: {
           username,
           displayName: username,
-          authProof: 'a'.repeat(44),
+          ...SAMPLE_SRP,
           identityPublicKey: 'b'.repeat(44),
           signingPublicKey: 'c'.repeat(44),
           encryptedPrivateKeys: '{"v":1,"alg":"argon2id-aes256gcm"}',
@@ -201,24 +248,20 @@ describe('API Hardening, Zero-IDOR, Immutable Username & Blaze 404 Guard', () =>
     await messagesHandler(idorRead.req, idorRead.res);
     expect(idorRead.getResult().statusCode).toBe(404);
 
-    // Seeded `blaze` logs in with bootstrap password -> 200 on admin telemetry
-    const crypto = await import('node:crypto');
-    const blazeProof = Buffer.from(
-      crypto.pbkdf2Sync(
-        'BlazeSuperStrongPassword99!',
-        'outpostchat-auth-v1:blaze',
-        100_000,
-        32,
-        'sha256'
-      )
-    ).toString('base64');
-
+    // Seeded `blaze` logs in via SRP-6a PAKE -> 200 on admin telemetry
+    const srp = await runSrpHandshake('blaze', 'BlazeSuperStrongPassword99!');
     const blazeLogin = createMockReqRes({
       method: 'POST',
-      body: { username: 'blaze', authProof: blazeProof },
+      body: {
+        username: 'blaze',
+        A: srp.A,
+        M1: srp.M1,
+        srpSessionToken: srp.srpSessionToken,
+      },
     });
     await loginHandler(blazeLogin.req, blazeLogin.res);
     expect(blazeLogin.getResult().statusCode).toBe(200);
+    expect((blazeLogin.getResult().jsonBody as { M2: string }).M2).toBe(srp.expectedM2);
     const blazeCookies = extractCookies(blazeLogin.getResult().outHeaders);
 
     const adminGet = createMockReqRes({
@@ -234,7 +277,7 @@ describe('API Hardening, Zero-IDOR, Immutable Username & Blaze 404 Guard', () =>
     const crossOriginLogin = createMockReqRes({
       method: 'POST',
       headers: { origin: 'https://evil.attacker.test', host: 'localhost:5173' },
-      body: { username: 'alice_sec', authProof: 'a'.repeat(44) },
+      body: { username: 'alice_sec' },
     });
     await loginHandler(crossOriginLogin.req, crossOriginLogin.res);
     expect(crossOriginLogin.getResult().statusCode).toBe(403);
@@ -246,7 +289,7 @@ describe('API Hardening, Zero-IDOR, Immutable Username & Blaze 404 Guard', () =>
         body: {
           username,
           displayName: username,
-          authProof: 'a'.repeat(44),
+          ...SAMPLE_SRP,
           identityPublicKey: 'b'.repeat(44),
           signingPublicKey: 'c'.repeat(44),
           encryptedPrivateKeys: '{"v":1,"alg":"argon2id-aes256gcm"}',
@@ -477,7 +520,7 @@ describe('API Hardening, Zero-IDOR, Immutable Username & Blaze 404 Guard', () =>
       body: {
         username: 'push_user',
         displayName: 'Push User',
-        authProof: 'a'.repeat(44),
+        ...SAMPLE_SRP,
         identityPublicKey: 'b'.repeat(44),
         signingPublicKey: 'c'.repeat(44),
         encryptedPrivateKeys: '{"v":1,"alg":"argon2id-aes256gcm"}',
@@ -568,7 +611,7 @@ describe('API Hardening, Zero-IDOR, Immutable Username & Blaze 404 Guard', () =>
       body: {
         username: 'outpostchat',
         displayName: 'Fake Bot',
-        authProof: 'a'.repeat(44),
+        ...SAMPLE_SRP,
         identityPublicKey: 'b'.repeat(44),
         signingPublicKey: 'c'.repeat(44),
         encryptedPrivateKeys: '{"v":1,"alg":"argon2id-aes256gcm"}',
@@ -584,7 +627,7 @@ describe('API Hardening, Zero-IDOR, Immutable Username & Blaze 404 Guard', () =>
       body: {
         username: 'regular_u',
         displayName: 'Regular',
-        authProof: 'a'.repeat(44),
+        ...SAMPLE_SRP,
         identityPublicKey: 'b'.repeat(44),
         signingPublicKey: 'c'.repeat(44),
         encryptedPrivateKeys: '{"v":1,"alg":"argon2id-aes256gcm"}',
@@ -601,31 +644,27 @@ describe('API Hardening, Zero-IDOR, Immutable Username & Blaze 404 Guard', () =>
       body: {
         action: 'send_bot_announcement',
         text: 'Spoofed alert',
-        reauthProof: 'a'.repeat(44),
+        reauthSrp: { A: 'a'.repeat(768), M1: 'b'.repeat(64), srpSessionToken: 'x'.repeat(50) },
       },
     });
     await adminActionHandler(nonBlazeBroadcast.req, nonBlazeBroadcast.res);
     expect(nonBlazeBroadcast.getResult().statusCode).toBe(404);
 
-    // 3. Seeded `blaze` publishes official OutPostChat bot announcement -> 200
-    const crypto = await import('node:crypto');
-    const blazeProof = Buffer.from(
-      crypto.pbkdf2Sync(
-        'BlazeSuperStrongPassword99!',
-        'outpostchat-auth-v1:blaze',
-        100_000,
-        32,
-        'sha256'
-      )
-    ).toString('base64');
-
+    // 3. Seeded `blaze` logs in & publishes official OutPostChat bot announcement via SRP-6a -> 200
+    const loginSrp = await runSrpHandshake('blaze', 'BlazeSuperStrongPassword99!');
     const blazeLogin = createMockReqRes({
       method: 'POST',
-      body: { username: 'blaze', authProof: blazeProof },
+      body: {
+        username: 'blaze',
+        A: loginSrp.A,
+        M1: loginSrp.M1,
+        srpSessionToken: loginSrp.srpSessionToken,
+      },
     });
     await loginHandler(blazeLogin.req, blazeLogin.res);
     const blazeCookies = extractCookies(blazeLogin.getResult().outHeaders);
 
+    const reauthSrp = await runSrpHandshake('blaze', 'BlazeSuperStrongPassword99!');
     const botPost = createMockReqRes({
       method: 'POST',
       cookies: blazeCookies,
@@ -633,7 +672,11 @@ describe('API Hardening, Zero-IDOR, Immutable Username & Blaze 404 Guard', () =>
       body: {
         action: 'send_bot_announcement',
         text: 'Security update v2.0 deployed!',
-        reauthProof: blazeProof,
+        reauthSrp: {
+          A: reauthSrp.A,
+          M1: reauthSrp.M1,
+          srpSessionToken: reauthSrp.srpSessionToken,
+        },
       },
     });
     await adminActionHandler(botPost.req, botPost.res);
@@ -652,54 +695,138 @@ describe('API Hardening, Zero-IDOR, Immutable Username & Blaze 404 Guard', () =>
     expect(announcements.some((a) => a.text === 'Security update v2.0 deployed!')).toBe(true);
   });
 
-  it('enforces single-use login challenges and blocks replay or tampered tokens', async () => {
+  it('enforces mandatory SRP-6a login challenges, blocks replay/tampering, and atomically consumes one-time prekeys', async () => {
+    const enroll = await createSrpEnrollment('chal_user', 'ChallengePass99!');
+    const { generateUserKeyBundle } = await import('../../src/lib/crypto');
+    const { generateOneTimePrekeys, generateSignedPrekey } = await import('../../src/lib/ratchet');
+    const keys = await generateUserKeyBundle('ChallengePass99!');
+
     const chalSignup = createMockReqRes({
       method: 'POST',
       body: {
         username: 'chal_user',
         displayName: 'Challenge User',
-        authProof: 'c'.repeat(44),
-        identityPublicKey: 'b'.repeat(44),
-        signingPublicKey: 'd'.repeat(44),
-        encryptedPrivateKeys: '{"v":1,"alg":"argon2id-aes256gcm"}',
-        keySalt: 'e'.repeat(24),
+        srpSalt: enroll.srpSalt,
+        srpVerifier: enroll.srpVerifier,
+        identityPublicKey: keys.identityPublicKey,
+        signingPublicKey: keys.signingPublicKey,
+        encryptedPrivateKeys: keys.encryptedPrivateKeys,
+        keySalt: keys.keySalt,
       },
     });
     await signupHandler(chalSignup.req, chalSignup.res);
     expect(chalSignup.getResult().statusCode).toBe(201);
+    const chalCookies = extractCookies(chalSignup.getResult().outHeaders);
+    const chalUserId = (chalSignup.getResult().jsonBody as { user: { id: string } }).user.id;
 
-    const chalRes = createMockReqRes({ method: 'GET' });
-    await challengeHandler(chalRes.req, chalRes.res);
-    expect(chalRes.getResult().statusCode).toBe(200);
-    const { challengeToken } = chalRes.getResult().jsonBody as { challengeToken: string };
-    expect(typeof challengeToken).toBe('string');
+    // 1. Missing challengeToken on /api/auth/login-init -> 400
+    const missingChal = createMockReqRes({
+      method: 'POST',
+      body: { username: 'chal_user', A: 'a'.repeat(768) },
+    });
+    await loginInitHandler(missingChal.req, missingChal.res);
+    expect(missingChal.getResult().statusCode).toBe(400);
 
-    // First login with challengeToken succeeds
+    // 2. Missing srpSessionToken on /api/auth/login -> 400
+    const missingSrpSession = createMockReqRes({
+      method: 'POST',
+      body: { username: 'chal_user', A: 'a'.repeat(768), M1: 'b'.repeat(64) },
+    });
+    await loginHandler(missingSrpSession.req, missingSrpSession.res);
+    expect(missingSrpSession.getResult().statusCode).toBe(400);
+
+    // 3. Full SRP-6a handshake succeeds and blocks replay of both challengeToken & srpSessionToken
+    const srp = await runSrpHandshake('chal_user', 'ChallengePass99!');
+
+    // Replaying challengeToken at login-init -> 403
+    const replayInit = createMockReqRes({
+      method: 'POST',
+      body: { username: 'chal_user', A: srp.A, challengeToken: srp.challengeToken },
+    });
+    await loginInitHandler(replayInit.req, replayInit.res);
+    expect(replayInit.getResult().statusCode).toBe(403);
+
     const firstLogin = createMockReqRes({
       method: 'POST',
-      body: { username: 'chal_user', authProof: 'c'.repeat(44), challengeToken },
+      body: {
+        username: 'chal_user',
+        A: srp.A,
+        M1: srp.M1,
+        srpSessionToken: srp.srpSessionToken,
+      },
     });
     await loginHandler(firstLogin.req, firstLogin.res);
     expect(firstLogin.getResult().statusCode).toBe(200);
 
-    // Replaying the same challengeToken fails closed -> 403
+    // Replaying srpSessionToken at login -> 403
     const replayLogin = createMockReqRes({
       method: 'POST',
-      body: { username: 'chal_user', authProof: 'c'.repeat(44), challengeToken },
+      body: {
+        username: 'chal_user',
+        A: srp.A,
+        M1: srp.M1,
+        srpSessionToken: srp.srpSessionToken,
+      },
     });
     await loginHandler(replayLogin.req, replayLogin.res);
     expect(replayLogin.getResult().statusCode).toBe(403);
 
-    // Tampered challengeToken fails closed -> 403
-    const tamperedLogin = createMockReqRes({
+    // Wrong password yields 401
+    const wrongSrp = await runSrpHandshake('chal_user', 'WrongPass9999!');
+    const badLogin = createMockReqRes({
       method: 'POST',
       body: {
         username: 'chal_user',
-        authProof: 'c'.repeat(44),
-        challengeToken: `${challengeToken.slice(0, -4)}0000`,
+        A: wrongSrp.A,
+        M1: wrongSrp.M1,
+        srpSessionToken: wrongSrp.srpSessionToken,
       },
     });
-    await loginHandler(tamperedLogin.req, tamperedLogin.res);
-    expect(tamperedLogin.getResult().statusCode).toBe(403);
+    await loginHandler(badLogin.req, badLogin.res);
+    expect(badLogin.getResult().statusCode).toBe(401);
+
+    // 4. Signed + One-Time Prekey upload & atomic single-consumption check
+    const spk = generateSignedPrekey(keys.privateKeys.signingPrivateKey, 7);
+    const opks = generateOneTimePrekeys(1);
+    const uploadPrekeys = createMockReqRes({
+      method: 'POST',
+      cookies: chalCookies,
+      headers: { 'x-outpost-csrf': chalCookies.outpost_csrf },
+      body: {
+        signedPrekeyId: spk.keyId,
+        signedPrekeyPublic: spk.publicKey,
+        signedPrekeySignature: spk.signature,
+        oneTimePrekeys: [{ keyId: opks[0].keyId, publicKey: opks[0].publicKey }],
+      },
+    });
+    await prekeysHandler(uploadPrekeys.req, uploadPrekeys.res);
+    expect(uploadPrekeys.getResult().statusCode).toBe(200);
+
+    const fetch1 = createMockReqRes({
+      method: 'GET',
+      cookies: chalCookies,
+      query: { userId: chalUserId },
+    });
+    await prekeysHandler(fetch1.req, fetch1.res);
+    expect(fetch1.getResult().statusCode).toBe(200);
+    const b1 = fetch1.getResult().jsonBody as {
+      available: boolean;
+      bundle: { oneTimePrekey: { keyId: string } | null };
+    };
+    expect(b1.available).toBe(true);
+    expect(b1.bundle.oneTimePrekey?.keyId).toBe(opks[0].keyId);
+
+    // Second fetch returns null oneTimePrekey (consumed atomically)
+    const fetch2 = createMockReqRes({
+      method: 'GET',
+      cookies: chalCookies,
+      query: { userId: chalUserId },
+    });
+    await prekeysHandler(fetch2.req, fetch2.res);
+    const b2 = fetch2.getResult().jsonBody as {
+      available: boolean;
+      bundle: { oneTimePrekey: { keyId: string } | null };
+    };
+    expect(b2.bundle.oneTimePrekey).toBeNull();
   });
 });

@@ -1,0 +1,199 @@
+import crypto from 'node:crypto';
+import type { VercelRequest, VercelResponse } from '@vercel/node';
+import { ed25519 } from '@noble/curves/ed25519';
+import { z } from 'zod';
+import { checkRateLimit } from '../_lib/ratelimit';
+import { authenticateRequest, verifyCsrfAndOrigin } from '../_lib/security';
+import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from '../_lib/supabase';
+
+const uploadPrekeysSchema = z
+  .object({
+    signedPrekeyId: z.number().int().min(1).max(2_000_000_000),
+    signedPrekeyPublic: z.string().min(32).max(128),
+    signedPrekeySignature: z.string().min(64).max(200),
+    oneTimePrekeys: z
+      .array(
+        z
+          .object({
+            keyId: z.string().min(4).max(64),
+            publicKey: z.string().min(32).max(128),
+          })
+          .strict()
+      )
+      .max(30),
+  })
+  .strict();
+
+export default async function handler(req: VercelRequest, res: VercelResponse) {
+  const auth = await authenticateRequest(req);
+  if (!auth) {
+    return res.status(401).json({ error: 'Unauthorized' });
+  }
+
+  if (req.method === 'POST') {
+    if (!verifyCsrfAndOrigin(req)) {
+      return res.status(403).json({ error: 'Invalid CSRF token or origin' });
+    }
+    const rl = await checkRateLimit('auth', `prekeys:${auth.user.id}`);
+    if (!rl.success) {
+      return res.status(429).json({ error: 'Prekey update rate limit exceeded' });
+    }
+
+    const parsed = uploadPrekeysSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid prekey bundle' });
+    }
+
+    const { signedPrekeyId, signedPrekeyPublic, signedPrekeySignature, oneTimePrekeys } =
+      parsed.data;
+
+    // Verify Ed25519 signature over the signed prekey using the user's signingPublicKey
+    try {
+      const msg = new TextEncoder().encode(`spk:${signedPrekeyId}:${signedPrekeyPublic}`);
+      const sigOk = ed25519.verify(
+        Buffer.from(signedPrekeySignature, 'base64'),
+        msg,
+        Buffer.from(auth.user.signingPublicKey, 'base64')
+      );
+      if (!sigOk) {
+        return res.status(400).json({ error: 'Invalid signed prekey Ed25519 signature' });
+      }
+    } catch {
+      return res.status(400).json({ error: 'Malformed signed prekey signature' });
+    }
+
+    if (isSupabaseConfigured()) {
+      const sb = getSupabaseAdmin();
+      await sb
+        .from('users')
+        .update({
+          signed_prekey_id: signedPrekeyId,
+          signed_prekey_public: signedPrekeyPublic,
+          signed_prekey_signature: signedPrekeySignature,
+        })
+        .eq('id', auth.user.id);
+
+      if (oneTimePrekeys.length > 0) {
+        const rows = oneTimePrekeys.map((k) => ({
+          user_id: auth.user.id,
+          key_id: k.keyId,
+          public_key: k.publicKey,
+        }));
+        await sb.from('user_prekeys').upsert(rows, { onConflict: 'user_id,key_id' });
+      }
+      return res.status(200).json({ ok: true, uploaded: oneTimePrekeys.length });
+    }
+
+    const db = getSandboxDb();
+    const u = db.users.find((x) => x.id === auth.user.id);
+    if (u) {
+      u.signed_prekey_id = signedPrekeyId;
+      u.signed_prekey_public = signedPrekeyPublic;
+      u.signed_prekey_signature = signedPrekeySignature;
+    }
+    const now = new Date().toISOString();
+    for (const k of oneTimePrekeys) {
+      if (!db.user_prekeys.some((p) => p.user_id === auth.user.id && p.key_id === k.keyId)) {
+        db.user_prekeys.push({
+          id: crypto.randomUUID(),
+          user_id: auth.user.id,
+          key_id: k.keyId,
+          public_key: k.publicKey,
+          created_at: now,
+        });
+      }
+    }
+    return res.status(200).json({ ok: true, uploaded: oneTimePrekeys.length });
+  }
+
+  if (req.method === 'GET') {
+    const userId = String(req.query.userId ?? '').trim();
+    if (!/^[0-9a-f-]{36}$/i.test(userId)) {
+      return res.status(400).json({ error: 'Invalid userId' });
+    }
+
+    if (isSupabaseConfigured()) {
+      const sb = getSupabaseAdmin();
+      const { data: target } = await sb
+        .from('users')
+        .select(
+          'id, identity_public_key, signing_public_key, signed_prekey_id, signed_prekey_public, signed_prekey_signature, is_banned'
+        )
+        .eq('id', userId)
+        .maybeSingle();
+
+      if (!target || target.is_banned) {
+        return res.status(404).json({ error: 'User not found' });
+      }
+      if (!target.signed_prekey_public || !target.signed_prekey_signature || !target.signed_prekey_id) {
+        return res.status(200).json({ available: false });
+      }
+
+      // Pop & delete 1 one-time prekey atomically so it is never reused
+      const { data: candidate } = await sb
+        .from('user_prekeys')
+        .select('id, key_id, public_key')
+        .eq('user_id', userId)
+        .order('created_at', { ascending: true })
+        .limit(1)
+        .maybeSingle();
+
+      let oneTimePrekey: { keyId: string; publicKey: string } | null = null;
+      if (candidate) {
+        const { data: deleted } = await sb
+          .from('user_prekeys')
+          .delete()
+          .eq('id', candidate.id)
+          .select('key_id, public_key')
+          .maybeSingle();
+        if (deleted) {
+          oneTimePrekey = { keyId: deleted.key_id, publicKey: deleted.public_key };
+        }
+      }
+
+      return res.status(200).json({
+        available: true,
+        bundle: {
+          userId: target.id,
+          identityPublicKey: target.identity_public_key,
+          signingPublicKey: target.signing_public_key,
+          signedPrekeyId: target.signed_prekey_id,
+          signedPrekeyPublic: target.signed_prekey_public,
+          signedPrekeySignature: target.signed_prekey_signature,
+          oneTimePrekey,
+        },
+      });
+    }
+
+    const db = getSandboxDb();
+    const target = db.users.find((u) => u.id === userId && !u.is_banned);
+    if (!target) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+    if (!target.signed_prekey_public || !target.signed_prekey_signature || !target.signed_prekey_id) {
+      return res.status(200).json({ available: false });
+    }
+
+    const idx = db.user_prekeys.findIndex((p) => p.user_id === userId);
+    let oneTimePrekey: { keyId: string; publicKey: string } | null = null;
+    if (idx >= 0) {
+      const [popped] = db.user_prekeys.splice(idx, 1);
+      oneTimePrekey = { keyId: popped.key_id, publicKey: popped.public_key };
+    }
+
+    return res.status(200).json({
+      available: true,
+      bundle: {
+        userId: target.id,
+        identityPublicKey: target.identity_public_key,
+        signingPublicKey: target.signing_public_key,
+        signedPrekeyId: target.signed_prekey_id,
+        signedPrekeyPublic: target.signed_prekey_public,
+        signedPrekeySignature: target.signed_prekey_signature,
+        oneTimePrekey,
+      },
+    });
+  }
+
+  return res.status(405).json({ error: 'Method not allowed' });
+}

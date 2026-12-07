@@ -20,7 +20,8 @@ const signupSchema = z
       .toLowerCase()
       .regex(/^[a-z0-9_]{3,24}$/, 'Username must be 3-24 lowercase alphanumeric or underscore characters'),
     displayName: z.string().trim().min(1).max(40),
-    authProof: z.string().min(32).max(128),
+    srpSalt: z.string().regex(/^[0-9a-f]{32}$/i, 'Invalid SRP salt'),
+    srpVerifier: z.string().regex(/^[0-9a-f]{768}$/i, 'Invalid SRP verifier'),
     identityPublicKey: z.string().min(32).max(128),
     signingPublicKey: z.string().min(32).max(128),
     encryptedPrivateKeys: z.string().min(20).max(4096),
@@ -54,7 +55,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(403).json({ error: 'This username is reserved' });
   }
 
-  const passwordHash = await hashPasswordArgon2id(data.authProof);
+  const passwordHash = await hashPasswordArgon2id(crypto.randomBytes(32).toString('hex'));
+  const srpSalt = data.srpSalt.toLowerCase();
+  const srpVerifier = data.srpVerifier.toLowerCase();
   const userId = crypto.randomUUID();
   const now = new Date().toISOString();
   const { cookieValue, tokenHash, csrfToken, expiresAtIso } = createSessionTokens();
@@ -99,6 +102,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       avatar_url: null,
       role: 'USER',
       password_hash: passwordHash,
+      srp_salt: srpSalt,
+      srp_verifier: srpVerifier,
+      signed_prekey_id: null,
+      signed_prekey_public: null,
+      signed_prekey_signature: null,
       identity_public_key: data.identityPublicKey,
       signing_public_key: data.signingPublicKey,
       encrypted_private_keys: data.encryptedPrivateKeys,
@@ -146,6 +154,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       avatar_url: null,
       role: 'USER',
       password_hash: passwordHash,
+      srp_salt: srpSalt,
+      srp_verifier: srpVerifier,
+      signed_prekey_id: null,
+      signed_prekey_public: null,
+      signed_prekey_signature: null,
       identity_public_key: data.identityPublicKey,
       signing_public_key: data.signingPublicKey,
       encrypted_private_keys: data.encryptedPrivateKeys,

@@ -19,16 +19,19 @@ Upon account creation in the browser:
 4. **Private Key Protection:**
    - `{ identityPrivateKey, signingPrivateKey }` is encrypted client-side with **AES-256-GCM** using the Argon2id-derived KEK and a random 12-byte IV.
    - Only `{ identityPublicKey, signingPublicKey, encryptedPrivateKeys, keySalt }` is transmitted to the server. Plaintext private keys **never** leave the browser.
-5. **Domain-Separated Auth Proof & Single-Use Login Challenge:**
-   - Before sending credentials for signup or login, the browser derives a domain-separated `authProof = PBKDF2-SHA256(password, "outpostchat-auth-v1:" + username, 100000)`. The raw password is never transmitted even in TLS payloads, and the server hashes `authProof` again with **Argon2id** (`m=16384 KiB`, `t=3`, `p=1`) before storage.
-   - Login requests fetch a single-use HMAC-signed challenge nonce from `GET /api/auth/challenge` (90s TTL, atomically burned on verification via Upstash Redis or server memory) to prevent captured login payload replay.
+5. **Zero-Exposure SRP-6a PAKE & Mandatory Single-Use Challenge:**
+   - Neither raw passwords nor deterministic reusable authentication proofs are transmitted over the wire on signup or login.
+   - Signup computes a 3072-bit RFC 5054 (Group 15) **SRP-6a** salt + verifier (`v = g^x mod N`) from `PBKDF2-SHA256(password, "outpostchat-srp-v1:" + username + ":" + srpSalt, 100000)` in the browser.
+   - Login enforces a mandatory 3-step challenge-response: `GET /api/auth/challenge?username=...` (single-use HMAC-signed nonce, 90s TTL, atomically burned in `POST /api/auth/login-init`) followed by `POST /api/auth/login` verifying an ephemeral SRP-6a proof `M1` + single-use encrypted `srpSessionToken` and returning `M2` for mutual server authentication.
 
-### 2.2 Per-Message Ephemeral Key Isolation & TOFU Key Pinning
-1. **Per-Message Ephemeral X25519 Key Isolation (`v2` Envelope):**
-   - Each message generates a fresh 256-bit random message key (`msgKey`) and a fresh ephemeral **X25519** keypair (`ephPriv` / `ephPub`), combines static + ephemeral ECDH shared secrets via **HKDF-SHA256** (`salt = aad`, `OutPostChat-WrapPeer-v2` / `OutPostChat-WrapSelf-v2`) to wrap `msgKey`, and immediately zeroizes ephemeral and intermediate key buffers (`fill(0)`).
-   - Legacy `v1` envelopes using static `X25519(priv_A, pub_B)` + **HKDF-SHA256** (`OutPostChat-Conversation-AES256GCM-v1`) remain supported for backward compatibility.
-2. **TOFU Public-Key Pinning & Change Detection:**
-   - Clients pin each peer's `identityPublicKey` + `signingPublicKey` SHA-256 fingerprint locally (`outpost_key_pins_v1:<userId>`) on first contact, surface an in-chat warning banner if a peer's public keys ever change, and let users verify & pin the 60-digit Safety Number fingerprint out of band.
+### 2.2 X3DH + Double Ratchet Forward Secrecy & Key Verification
+1. **X3DH One-Time Prekey Handshake & Double Ratchet (`v3` Envelope):**
+   - Each authenticated browser device generates an Ed25519-signed **X25519 Signed Prekey** and a batch of **One-Time X25519 Prekeys** stored locally in IndexedDB (`outpostchat_ratchet_v3`), uploading only public keys to `POST /api/keys/prekeys`.
+   - `GET /api/keys/prekeys?userId=...` atomically pops and deletes one one-time prekey so it can never be reused.
+   - Initiators derive the initial session secret via **X3DH** (`DH1 || DH2 || DH3 || DH4` -> `HKDF-SHA256`, `OutPostChat-X3DH-v3`) after verifying the peer's signed-prekey Ed25519 signature, then advance a **Double Ratchet** (`KDF_RK` / `KDF_CK` with ephemeral X25519 key rotation per reply and `HMAC-SHA256` symmetric chain key rotation per message).
+   - Consumed one-time prekey private keys, old root keys, old chain keys, old ephemeral ratchet private keys, and per-message keys are deleted/zeroized immediately so future compromise of long-term identity keys cannot decrypt previously rotated ratchet messages.
+2. **TOFU Pinning, First-Contact Unverified Alert & Out-of-Band Verification:**
+   - Clients pin each peer's `identityPublicKey` + `signingPublicKey` SHA-256 fingerprint locally (`outpost_key_pins_v1:<userId>`), surface an amber **First-Contact Unverified** notice until out-of-band Safety Number / 16-char SAS verification is completed, and display a red security alert banner if a peer's public keys ever change.
 
 ### 2.3 Message & Media Encryption
 - **Cipher:** `AES-256-GCM` via native Web Crypto API (`crypto.subtle`).
@@ -63,8 +66,8 @@ Upon account creation in the browser:
 ## 4. Known Boundaries & Web E2EE Limitations
 - **Browser JS Delivery Trust:** Like all web-based E2EE apps, client JavaScript is served by the hosting provider/CDN. OutPostChat prevents database, storage, and passive relay access to plaintext, but cannot cryptographically defend against a maliciously modified frontend bundle served by the origin operator.
 - **Metadata Visibility:** The server requires operational metadata to route and rate-limit traffic: participant UUIDs, message timestamps, ciphertext byte sizes, read/delivery states, reactions, and HMAC-hashed client IPs (for abuse bans).
-- **Forward Secrecy Scope:** `v2` envelopes isolate every message under an ephemeral X25519 keypair + random 256-bit message key; however, because browser clients re-derive history on fresh logins from their password-wrapped identity key without device-local ratchet state or rotating offline one-time prekeys (`X3DH`), compromise of a user's long-term identity key + password still affects stored history until the 36-hour purge executes.
-- **Auth Proof Model:** Single-use server challenges prevent replay of captured login requests, while a future PAKE migration (e.g., OPAQUE) is required to eliminate sending the deterministic PBKDF2 proof inside the initial TLS login request.
+- **Forward Secrecy Scope:** `v3` Double Ratchet sessions (`X3DH` + rotating DH/chain ratchets) provide forward secrecy and post-compromise recovery for active browser sessions once prekeys are exchanged; if a peer has not yet published prekeys, messages fall back to `v2` per-message ephemeral key isolation. Because forward-secret `v3` ratchet keys are deleted after decryption, already-decrypted `v3` messages are cached locally on the decrypting browser (`IndexedDB`) and cannot be re-decrypted from server ciphertext on an untrusted new device.
+- **Unverified First-Contact Keys:** Without out-of-band Safety Number / SAS verification, first-contact public keys fetched from the directory remain vulnerable to an active first-contact server MITM; the UI explicitly labels unverified first contacts until confirmed out-of-band.
 
 ---
 

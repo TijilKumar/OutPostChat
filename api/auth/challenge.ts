@@ -16,7 +16,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(429).json({ error: 'Too many authentication attempts' });
   }
 
+  const rawUser = String(req.query.username ?? '').trim().toLowerCase();
+  const boundUsername = /^[a-z0-9_]{3,24}$/.test(rawUser) ? rawUser : undefined;
+
   res.setHeader('Cache-Control', 'no-store');
-  const challenge = await issueLoginChallenge();
+  const challenge = await issueLoginChallenge(boundUsername);
   return res.status(200).json(challenge);
 }

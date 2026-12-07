@@ -16,8 +16,11 @@ import {
   useScreenPrivacy,
 } from './hooks/useScreenPrivacy';
 import { apiFetch } from './lib/api';
-import { decryptMessageEnvelope } from './lib/crypto';
 import { verifyOrPinPeerKey } from './lib/keyPinning';
+import {
+  decryptForConversation,
+  ensureLocalPrekeysPublished,
+} from './lib/messageCrypto';
 import { registerServiceWorkerAndPush } from './lib/pushClient';
 import { isRealtimeConfigured } from './lib/supabaseClient';
 import { useAppStore } from './store/useAppStore';
@@ -133,16 +136,12 @@ export function App() {
 
       return Promise.all(
         records.map(async (r) => {
-          const senderPub =
-            r.senderId === user.id ? user.signingPublicKey : conv.peer.signingPublicKey;
-          const senderIdPub =
-            r.senderId === user.id ? user.identityPublicKey : conv.peer.identityPublicKey;
           try {
-            const dec = await decryptMessageEnvelope({
-              conversationKey: convKey,
-              senderSigningPublicKeyBase64: senderPub,
-              myIdentityPrivateKeyBase64: privateKeys.identityPrivateKey,
-              senderIdentityPublicKeyBase64: senderIdPub,
+            const dec = await decryptForConversation({
+              user,
+              privateKeys,
+              conv,
+              convKey,
               record: r,
             });
             return { ...r, decrypted: dec.payload, signatureValid: dec.signatureValid };
@@ -163,6 +162,7 @@ export function App() {
   const seenBotAnnouncementIdsRef = useRef<Set<string>>(new Set());
   const refreshConversations = useCallback(async () => {
     if (!user || !privateKeys) return;
+    void ensureLocalPrekeysPublished(user.id, privateKeys.signingPrivateKey);
     try {
       const [convRes, botRes] = await Promise.all([
         apiFetch<{ conversations: ConversationSummary[] }>('/api/conversations'),

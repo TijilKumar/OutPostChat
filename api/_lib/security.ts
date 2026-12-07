@@ -3,6 +3,7 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { argon2idAsync } from '@noble/hashes/argon2';
 import { ed25519, x25519 } from '@noble/curves/ed25519';
 import { Redis } from '@upstash/redis';
+import { createSrpEnrollment } from '../../src/lib/srp';
 import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from './supabase';
 
 export const SESSION_COOKIE = 'outpost_session';
@@ -13,6 +14,7 @@ const globalSecrets = globalThis as unknown as {
   __devSessionSecret?: string;
   __devCsrfSecret?: string;
   __usedLoginChallenges?: Map<string, number>;
+  __usedSrpSessions?: Map<string, number>;
   __challengeRedis?: Redis;
 };
 
@@ -33,24 +35,31 @@ function getChallengeRedis(): Redis | null {
   return globalSecrets.__challengeRedis;
 }
 
-export async function issueLoginChallenge(): Promise<{
+export async function issueLoginChallenge(username?: string): Promise<{
   challengeToken: string;
   expiresAt: number;
 }> {
   const challengeId = crypto.randomUUID();
   const expiresAt = Date.now() + 90_000;
-  const sig = hmacSha256Hex(getSessionSecret(), `login-chal:${challengeId}:${expiresAt}`);
+  const boundUser = username ? username.trim().toLowerCase() : '*';
+  const sig = hmacSha256Hex(
+    getSessionSecret(),
+    `login-chal:${challengeId}:${expiresAt}:${boundUser}`
+  );
   const challengeToken = `${challengeId}.${expiresAt}.${sig}`;
 
   const redis = getChallengeRedis();
   if (redis) {
-    await redis.set(`outpost:chal:${challengeId}`, '1', { ex: 90 });
+    await redis.set(`outpost:chal:${challengeId}`, boundUser, { ex: 90 });
   }
 
   return { challengeToken, expiresAt };
 }
 
-export async function consumeLoginChallenge(challengeToken: string): Promise<boolean> {
+export async function consumeLoginChallenge(
+  challengeToken: string,
+  username?: string
+): Promise<boolean> {
   const parts = challengeToken.split('.');
   if (parts.length !== 3) return false;
   const [challengeId, expStr, sig] = parts;
@@ -60,10 +69,22 @@ export async function consumeLoginChallenge(challengeToken: string): Promise<boo
     return false;
   }
 
-  const expectedSig = hmacSha256Hex(getSessionSecret(), `login-chal:${challengeId}:${expStr}`);
+  const boundUser = username ? username.trim().toLowerCase() : '*';
+  const expectedBound = hmacSha256Hex(
+    getSessionSecret(),
+    `login-chal:${challengeId}:${expStr}:${boundUser}`
+  );
+  const expectedAny = hmacSha256Hex(
+    getSessionSecret(),
+    `login-chal:${challengeId}:${expStr}:*`
+  );
   const a = Buffer.from(sig, 'utf8');
-  const b = Buffer.from(expectedSig, 'utf8');
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+  const b1 = Buffer.from(expectedBound, 'utf8');
+  const b2 = Buffer.from(expectedAny, 'utf8');
+  const sigMatches =
+    (a.length === b1.length && crypto.timingSafeEqual(a, b1)) ||
+    (a.length === b2.length && crypto.timingSafeEqual(a, b2));
+  if (!sigMatches) {
     return false;
   }
 
@@ -85,6 +106,110 @@ export async function consumeLoginChallenge(challengeToken: string): Promise<boo
   }
   globalSecrets.__usedLoginChallenges.set(challengeId, expiresAt);
   return true;
+}
+
+export interface SrpSessionPayload {
+  srpSid: string;
+  username: string;
+  srpSalt: string;
+  srpVerifier: string;
+  AHex: string;
+  bHex: string;
+  BHex: string;
+  expiresAt: number;
+}
+
+function getSrpSealKey(): Buffer {
+  return crypto
+    .createHash('sha256')
+    .update(`${getSessionSecret()}:outpost-srp-session-v1`)
+    .digest();
+}
+
+export async function sealSrpSession(
+  payload: Omit<SrpSessionPayload, 'srpSid' | 'expiresAt'>
+): Promise<string> {
+  const srpSid = crypto.randomUUID();
+  const expiresAt = Date.now() + 60_000;
+  const full: SrpSessionPayload = { ...payload, srpSid, expiresAt };
+
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', getSrpSealKey(), iv);
+  const enc = Buffer.concat([cipher.update(JSON.stringify(full), 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  const token = `${iv.toString('base64url')}.${enc.toString('base64url')}.${tag.toString('base64url')}`;
+
+  const redis = getChallengeRedis();
+  if (redis) {
+    await redis.set(`outpost:srp:${srpSid}`, '1', { ex: 60 });
+  }
+  return token;
+}
+
+export async function openAndConsumeSrpSession(
+  token: string,
+  expectedUsername: string,
+  expectedAHex: string
+): Promise<SrpSessionPayload | null> {
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const iv = Buffer.from(parts[0], 'base64url');
+    const enc = Buffer.from(parts[1], 'base64url');
+    const tag = Buffer.from(parts[2], 'base64url');
+    if (iv.length !== 12 || tag.length !== 16) return null;
+
+    const decipher = crypto.createDecipheriv('aes-256-gcm', getSrpSealKey(), iv);
+    decipher.setAuthTag(tag);
+    const plain = Buffer.concat([decipher.update(enc), decipher.final()]).toString('utf8');
+    const parsed = JSON.parse(plain) as SrpSessionPayload;
+
+    if (
+      !parsed ||
+      typeof parsed.srpSid !== 'string' ||
+      parsed.expiresAt <= Date.now() ||
+      parsed.username !== expectedUsername.trim().toLowerCase() ||
+      parsed.AHex !== expectedAHex.toLowerCase()
+    ) {
+      return null;
+    }
+
+    const redis = getChallengeRedis();
+    if (redis) {
+      const deleted = await redis.del(`outpost:srp:${parsed.srpSid}`);
+      if (deleted !== 1) return null;
+    } else {
+      if (!globalSecrets.__usedSrpSessions) {
+        globalSecrets.__usedSrpSessions = new Map();
+      }
+      const now = Date.now();
+      for (const [id, exp] of globalSecrets.__usedSrpSessions.entries()) {
+        if (exp <= now) globalSecrets.__usedSrpSessions.delete(id);
+      }
+      if (globalSecrets.__usedSrpSessions.has(parsed.srpSid)) {
+        return null;
+      }
+      globalSecrets.__usedSrpSessions.set(parsed.srpSid, parsed.expiresAt);
+    }
+
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function deriveDummySrpRecord(username: string): {
+  srpSalt: string;
+  srpVerifier: string;
+} {
+  const srpSalt = hmacSha256Hex(getSessionSecret(), `dummy-salt:${username}`).slice(0, 32);
+  const vBytes = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(`dummy-v:${username}`)
+    .digest('hex')
+    .repeat(12)
+    .slice(0, 768);
+  return { srpSalt, srpVerifier: vBytes };
 }
 
 function getSessionSecret(): string {
@@ -464,36 +589,42 @@ export async function ensureBlazeSeeded(): Promise<void> {
     return;
   }
 
-  // Check if blaze already exists
+  // Check if blaze already exists (and backfill SRP verifier if upgraded from pre-PAKE schema)
   if (isSupabaseConfigured()) {
     const sb = getSupabaseAdmin();
     const { data: existing } = await sb
       .from('users')
-      .select('id')
+      .select('id, srp_salt, srp_verifier')
       .eq('username', 'blaze')
       .maybeSingle();
     if (existing) {
+      if (!existing.srp_salt || !existing.srp_verifier) {
+        const srp = await createSrpEnrollment('blaze', bootstrapPassword);
+        await sb
+          .from('users')
+          .update({ srp_salt: srp.srpSalt, srp_verifier: srp.srpVerifier })
+          .eq('id', existing.id);
+      }
       blazeBootstrapped = true;
       return;
     }
   } else {
     const db = getSandboxDb();
-    if (db.users.some((u) => u.username === 'blaze')) {
+    const existing = db.users.find((u) => u.username === 'blaze');
+    if (existing) {
+      if (!existing.srp_salt || !existing.srp_verifier) {
+        const srp = await createSrpEnrollment('blaze', bootstrapPassword);
+        existing.srp_salt = srp.srpSalt;
+        existing.srp_verifier = srp.srpVerifier;
+      }
       blazeBootstrapped = true;
       return;
     }
   }
 
-  // Derive the identical client authProof + Argon2id-wrapped X25519/Ed25519 key bundle
-  const authProofBytes = crypto.pbkdf2Sync(
-    bootstrapPassword,
-    `outpostchat-auth-v1:blaze`,
-    100_000,
-    32,
-    'sha256'
-  );
-  const authProof = Buffer.from(authProofBytes).toString('base64');
-  const passwordHash = await hashPasswordArgon2id(authProof);
+  // Derive SRP-6a PAKE verifier + Argon2id-wrapped X25519/Ed25519 key bundle (no static password proof)
+  const srp = await createSrpEnrollment('blaze', bootstrapPassword);
+  const passwordHash = await hashPasswordArgon2id(crypto.randomBytes(32).toString('hex'));
 
   const idPriv = x25519.utils.randomPrivateKey();
   const idPub = x25519.getPublicKey(idPriv);
@@ -530,6 +661,11 @@ export async function ensureBlazeSeeded(): Promise<void> {
     avatar_url: null,
     role: 'SUPER_ADMIN' as const,
     password_hash: passwordHash,
+    srp_salt: srp.srpSalt,
+    srp_verifier: srp.srpVerifier,
+    signed_prekey_id: null,
+    signed_prekey_public: null,
+    signed_prekey_signature: null,
     identity_public_key: Buffer.from(idPub).toString('base64'),
     signing_public_key: Buffer.from(sigPub).toString('base64'),
     encrypted_private_keys: encryptedPrivateKeys,

@@ -15,6 +15,11 @@ CREATE TABLE IF NOT EXISTS public.users (
   avatar_url TEXT,
   role TEXT NOT NULL DEFAULT 'USER' CHECK (role IN ('USER', 'SUPER_ADMIN')),
   password_hash TEXT NOT NULL,
+  srp_salt TEXT,
+  srp_verifier TEXT,
+  signed_prekey_id INTEGER,
+  signed_prekey_public TEXT,
+  signed_prekey_signature TEXT,
   identity_public_key TEXT NOT NULL,
   signing_public_key TEXT NOT NULL,
   encrypted_private_keys TEXT NOT NULL,
@@ -158,6 +163,26 @@ CREATE TABLE IF NOT EXISTS public.admin_audit_logs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_audit_created_at ON public.admin_audit_logs (created_at DESC);
+
+-- ------------------------------------------------------------------------------
+-- 8. Ephemeral One-Time X25519 Prekeys (X3DH + Double Ratchet Forward Secrecy)
+-- ------------------------------------------------------------------------------
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS srp_salt TEXT;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS srp_verifier TEXT;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS signed_prekey_id INTEGER;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS signed_prekey_public TEXT;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS signed_prekey_signature TEXT;
+
+CREATE TABLE IF NOT EXISTS public.user_prekeys (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+  key_id TEXT NOT NULL,
+  public_key TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT unique_user_prekey UNIQUE (user_id, key_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_prekeys_uid ON public.user_prekeys (user_id, created_at ASC);
 
 CREATE OR REPLACE FUNCTION public.prevent_audit_mutation()
 RETURNS TRIGGER AS $$

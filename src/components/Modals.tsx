@@ -16,6 +16,7 @@ import {
 import { apiFetch } from '../lib/api';
 import { computeSafetyNumber, stripImageMetadata } from '../lib/crypto';
 import {
+  computePeerKeyFingerprint,
   isPeerKeyVerifiedLocally,
   trustAndMarkPeerKeyVerified,
 } from '../lib/keyPinning';
@@ -333,9 +334,11 @@ export const SafetyNumberModal: React.FC<{
   const user = useAppStore((s) => s.user);
   const keyChangesByPeerId = useAppStore((s) => s.keyChangesByPeerId);
   const setPeerKeyChange = useAppStore((s) => s.setPeerKeyChange);
+  const bumpVerifiedPinsVersion = useAppStore((s) => s.bumpVerifiedPinsVersion);
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [blocks, setBlocks] = useState<string[]>([]);
+  const [sasFingerprint, setSasFingerprint] = useState<string>('');
   const [copied, setCopied] = useState(false);
   const [verifiedLocally, setVerifiedLocally] = useState(false);
 
@@ -345,6 +348,9 @@ export const SafetyNumberModal: React.FC<{
     if (!user) return;
     setVerifiedLocally(isPeerKeyVerifiedLocally(user.id, peer));
     void computeSafetyNumber(user, peer).then(setBlocks);
+    void computePeerKeyFingerprint(peer.identityPublicKey, peer.signingPublicKey).then(
+      setSasFingerprint
+    );
   }, [user, peer]);
 
   if (!user) return null;
@@ -352,6 +358,7 @@ export const SafetyNumberModal: React.FC<{
   const markKeyVerified = async () => {
     await trustAndMarkPeerKeyVerified(user.id, peer);
     setPeerKeyChange(peer.id, null);
+    bumpVerifiedPinsVersion();
     setVerifiedLocally(true);
     pushToast(`Verified & pinned @${peer.username}'s public keys`, 'success');
   };
@@ -421,6 +428,12 @@ export const SafetyNumberModal: React.FC<{
         </div>
 
         <div className="space-y-1.5 text-[11px] font-mono text-[var(--tg-muted)] bg-[var(--tg-surface)] p-3 rounded-2xl">
+          {sasFingerprint && (
+            <div className="truncate">
+              <span className="text-[var(--tg-text)] font-sans font-semibold">Peer Key SAS:</span>{' '}
+              <span className="text-[var(--tg-accent)]">{sasFingerprint}</span>
+            </div>
+          )}
           <div className="truncate">
             <span className="text-[var(--tg-text)] font-sans font-semibold">X25519:</span>{' '}
             {peer.identityPublicKey}

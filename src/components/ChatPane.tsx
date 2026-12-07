@@ -26,9 +26,9 @@ import {
 import { apiFetch } from '../lib/api';
 import {
   encryptMediaBytes,
-  encryptMessageEnvelope,
   stripImageMetadata,
 } from '../lib/crypto';
+import { encryptForConversation } from '../lib/messageCrypto';
 import { QUICK_EMOJIS } from '../lib/stickers';
 import { useAppStore } from '../store/useAppStore';
 import type {
@@ -40,6 +40,7 @@ import type {
   PublicUser,
 } from '../types';
 import { Avatar } from './Avatar';
+import { isPeerKeyVerifiedLocally } from '../lib/keyPinning';
 import { MessageBubble } from './MessageBubble';
 import { SafetyNumberModal } from './Modals';
 import { PeerProfileModal } from './PeerProfileModal';
@@ -91,6 +92,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const pinnedMessageByConv = useAppStore((s) => s.pinnedMessageByConv);
   const onlineUserIds = useAppStore((s) => s.onlineUserIds);
   const keyChangesByPeerId = useAppStore((s) => s.keyChangesByPeerId);
+  const verifiedPinsVersion = useAppStore((s) => s.verifiedPinsVersion);
   const wallpaper = useAppStore((s) => s.wallpaper);
   const privacy = useAppStore((s) => s.privacy);
   const appendOrUpdateMessage = useAppStore((s) => s.appendOrUpdateMessage);
@@ -238,13 +240,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     if (!convKey) return;
 
     const clientMsgId = crypto.randomUUID();
-    const env = await encryptMessageEnvelope({
-      conversationKey: convKey,
-      signingPrivateKeyBase64: privateKeys.signingPrivateKey,
-      myIdentityPrivateKeyBase64: privateKeys.identityPrivateKey,
-      peerIdentityPublicKeyBase64: targetConv.peer.identityPublicKey,
-      conversationId: targetConv.id,
-      senderId: user.id,
+    const env = await encryptForConversation({
+      user,
+      privateKeys,
+      conv: targetConv,
+      convKey,
       clientMsgId,
       payload,
     });
@@ -335,13 +335,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         ...(editingMsg.decrypted ?? { kind: 'text', sentAt: Date.now() }),
         text: trimmed,
       };
-      const env = await encryptMessageEnvelope({
-        conversationKey: convKey,
-        signingPrivateKeyBase64: privateKeys.signingPrivateKey,
-        myIdentityPrivateKeyBase64: privateKeys.identityPrivateKey,
-        peerIdentityPublicKeyBase64: conversation.peer.identityPublicKey,
-        conversationId: conversation.id,
-        senderId: user.id,
+      const env = await encryptForConversation({
+        user,
+        privateKeys,
+        conv: conversation,
+        convKey,
         clientMsgId: editingMsg.clientMsgId,
         payload: updatedPayload,
       });
@@ -727,6 +725,16 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const isPeerOnline = Boolean(onlineUserIds[conversation.peer.id]);
   const isPeerTyping = Boolean(typingByConv[conversation.id]);
   const isPeerRecording = Boolean(recordingByConv[conversation.id]);
+  const isKeyVerifiedOutOfBand = useMemo(
+    () =>
+      Boolean(
+        user &&
+          !conversation.isBot &&
+          !keyChangesByPeerId[conversation.peer.id] &&
+          isPeerKeyVerifiedLocally(user.id, conversation.peer)
+      ),
+    [user, conversation.isBot, conversation.peer, keyChangesByPeerId, verifiedPinsVersion]
+  );
 
   return (
     <div className={`relative h-full w-full flex flex-col overflow-hidden no-select-chat ${wallpaperClass}`}>
@@ -780,10 +788,24 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       e.stopPropagation();
                       setSafetyModalOpen(true);
                     }}
-                    title="Verify E2EE Safety Number"
-                    className="text-emerald-300 dark:text-emerald-400 hover:opacity-80 cursor-pointer shrink-0"
+                    title={
+                      isKeyVerifiedOutOfBand
+                        ? 'Keys verified out-of-band'
+                        : 'Unverified first contact — tap to verify Safety Number'
+                    }
+                    className={`${
+                      keyChangesByPeerId[conversation.peer.id]
+                        ? 'text-rose-400'
+                        : isKeyVerifiedOutOfBand
+                        ? 'text-emerald-300 dark:text-emerald-400'
+                        : 'text-amber-300'
+                    } hover:opacity-80 cursor-pointer shrink-0`}
                   >
-                    <ShieldCheck className="w-4 h-4" />
+                    {isKeyVerifiedOutOfBand ? (
+                      <ShieldCheck className="w-4 h-4" />
+                    ) : (
+                      <ShieldAlert className="w-4 h-4" />
+                    )}
                   </span>
                 )}
               </div>
@@ -918,6 +940,25 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           </button>
         </div>
       )}
+
+      {/* First-Contact Out-of-Band Verification Notice (TOFU Mitigation) */}
+      {!conversation.isBot &&
+        !keyChangesByPeerId[conversation.peer.id] &&
+        !isKeyVerifiedOutOfBand && (
+          <div className="relative z-20 px-3 sm:px-4 py-1.5 bg-amber-500/10 border-b border-amber-500/25 flex items-center justify-between gap-2 shrink-0">
+            <span className="text-[11px] text-amber-200/90 truncate">
+              First-contact key unverified out-of-band. Compare Safety Number with{' '}
+              <strong>@{conversation.peer.username}</strong> to prevent server MITM.
+            </span>
+            <button
+              type="button"
+              onClick={() => setSafetyModalOpen(true)}
+              className="px-2 py-0.5 rounded-md bg-amber-500/25 hover:bg-amber-500/35 text-amber-200 text-[10.5px] font-semibold shrink-0 cursor-pointer transition"
+            >
+              Verify
+            </button>
+          </div>
+        )}
 
       {/* Telegram Pinned Message Banner */}
       {pinnedMessage && (

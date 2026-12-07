@@ -36,6 +36,7 @@ interface AppState {
     string,
     { previousFingerprint: string; newFingerprint: string; detectedAt: number }
   >;
+  verifiedPinsVersion: number;
 
   // Derived conversation keys cached in memory ONLY (never persisted to disk)
   conversationKeys: Record<string, CryptoKey>;
@@ -76,6 +77,7 @@ interface AppState {
     peerId: string,
     change: { previousFingerprint: string; newFingerprint: string; detectedAt: number } | null
   ) => void;
+  bumpVerifiedPinsVersion: () => void;
   setConversationKey: (convId: string, key: CryptoKey) => void;
   setTheme: (theme: ThemeMode) => void;
   setWallpaper: (wallpaper: WallpaperStyle) => void;
@@ -122,6 +124,7 @@ export const useAppStore = create<AppState>((set) => ({
   pinnedConvIds: {},
   mutedConvIds: {},
   keyChangesByPeerId: {},
+  verifiedPinsVersion: 0,
   conversationKeys: {},
 
   theme: readInitialTheme(),
@@ -292,6 +295,9 @@ export const useAppStore = create<AppState>((set) => ({
       }
       return { keyChangesByPeerId: next };
     }),
+
+  bumpVerifiedPinsVersion: () =>
+    set((s) => ({ verifiedPinsVersion: s.verifiedPinsVersion + 1 })),
 
   setConversationKey: (convId, key) =>
     set((s) => ({

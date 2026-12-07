@@ -14,10 +14,10 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import {
-  deriveAuthProof,
   generateUserKeyBundle,
   unlockPrivateKeys,
 } from '../lib/crypto';
+import { createSrpEnrollment, prepareSrpProof } from '../lib/srp';
 import { useAppStore } from '../store/useAppStore';
 import type { AuthSessionUser } from '../types';
 
@@ -80,21 +80,23 @@ export const AuthScreen: React.FC = () => {
 
     setLoading(true);
     try {
-      const authProof = await deriveAuthProof(cleanUser, password);
-
       if (mode === 'signup') {
         if (!displayName.trim()) {
           setError('Display name is required.');
           setLoading(false);
           return;
         }
-        const bundle = await generateUserKeyBundle(password);
+        const [bundle, srp] = await Promise.all([
+          generateUserKeyBundle(password),
+          createSrpEnrollment(cleanUser, password),
+        ]);
         const res = await apiFetch<{ user: AuthSessionUser }>('/api/auth/signup', {
           method: 'POST',
           body: JSON.stringify({
             username: cleanUser,
             displayName: displayName.trim(),
-            authProof,
+            srpSalt: srp.srpSalt,
+            srpVerifier: srp.srpVerifier,
             identityPublicKey: bundle.identityPublicKey,
             signingPublicKey: bundle.signingPublicKey,
             encryptedPrivateKeys: bundle.encryptedPrivateKeys,
@@ -104,15 +106,19 @@ export const AuthScreen: React.FC = () => {
         setAuthUser(res.user, bundle.privateKeys);
         pushToast(`Welcome @${res.user.username} — Zero-Knowledge keys active`, 'success');
       } else {
-        const chal = await apiFetch<{ challengeToken: string }>('/api/auth/challenge');
-        const res = await apiFetch<{ user: AuthSessionUser }>('/api/auth/login', {
+        const srpProof = await prepareSrpProof(cleanUser, password, apiFetch);
+        const res = await apiFetch<{ M2: string; user: AuthSessionUser }>('/api/auth/login', {
           method: 'POST',
           body: JSON.stringify({
             username: cleanUser,
-            authProof,
-            challengeToken: chal.challengeToken,
+            A: srpProof.A,
+            M1: srpProof.M1,
+            srpSessionToken: srpProof.srpSessionToken,
           }),
         });
+        if (res.M2.toLowerCase() !== srpProof.expectedM2.toLowerCase()) {
+          throw new Error('Server mutual authentication failed');
+        }
         const keys = await unlockPrivateKeys(
           password,
           res.user.keySalt,

@@ -15,7 +15,7 @@ import {
   Users,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import { deriveAuthProof } from '../lib/crypto';
+import { prepareSrpProof } from '../lib/srp';
 import { useAppStore } from '../store/useAppStore';
 
 interface AdminTelemetryResponse {
@@ -146,12 +146,16 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
     if (!pendingAction) return;
     setExecuting(true);
     try {
-      const reauthProof = await deriveAuthProof('blaze', reauthPassword);
+      const srpProof = await prepareSrpProof('blaze', reauthPassword, apiFetch);
       await apiFetch('/api/admin/action', {
         method: 'POST',
         body: JSON.stringify({
           ...pendingAction.payload,
-          reauthProof,
+          reauthSrp: {
+            A: srpProof.A,
+            M1: srpProof.M1,
+            srpSessionToken: srpProof.srpSessionToken,
+          },
           totpCode: totpCode.trim() || undefined,
         }),
       });
