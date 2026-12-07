@@ -3,28 +3,28 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { hashPasswordArgon2id, verifyPasswordArgon2id } from '../_lib/security';
 import { MAX_RETENTION_MS, purgeExpiredData } from '../_lib/retention';
 import { getSandboxDb } from '../_lib/supabase';
-import adminTelemetryHandler from '../admin/telemetry';
-import adminActionHandler from '../admin/action';
-import botAnnouncementsHandler from '../bot/announcements';
-import signupHandler from '../auth/signup';
-import loginInitHandler from '../auth/login-init';
-import loginHandler from '../auth/login';
-import challengeHandler from '../auth/challenge';
-import prekeysHandler from '../keys/prekeys';
+import adminTelemetryHandler from '../_handlers/admin/telemetry';
+import adminActionHandler from '../_handlers/admin/action';
+import botAnnouncementsHandler from '../_handlers/bot/announcements';
+import signupHandler from '../_handlers/auth/signup';
+import loginInitHandler from '../_handlers/auth/login-init';
+import loginHandler from '../_handlers/auth/login';
+import challengeHandler from '../_handlers/auth/challenge';
+import prekeysHandler from '../_handlers/keys/prekeys';
 import {
   createSrpEnrollment,
   finishClientSrpLogin,
   startClientSrpLogin,
 } from '../../src/lib/srp';
-import conversationsHandler from '../conversations/index';
-import callSignalHandler from '../calls/signal';
-import messagesHandler from '../messages/index';
-import messageByIdHandler from '../messages/[id]';
-import profileUpdateHandler from '../profile/update';
-import pushSubscribeHandler from '../push/subscribe';
-import pushVapidHandler from '../push/vapid-key';
-import tenorAssetHandler from '../media/tenor-asset';
-import tenorSearchHandler from '../media/tenor';
+import conversationsHandler from '../_handlers/conversations/index';
+import callSignalHandler from '../_handlers/calls/signal';
+import messagesHandler from '../_handlers/messages/index';
+import messageByIdHandler from '../_handlers/messages/[id]';
+import profileUpdateHandler from '../_handlers/profile/update';
+import pushSubscribeHandler from '../_handlers/push/subscribe';
+import pushVapidHandler from '../_handlers/push/vapid-key';
+import tenorAssetHandler from '../_handlers/media/tenor-asset';
+import tenorSearchHandler from '../_handlers/media/tenor';
 
 function createMockReqRes(opts: {
   method: string;

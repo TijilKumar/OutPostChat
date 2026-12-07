@@ -22,12 +22,14 @@ function localVercelApiPlugin() {
         }
         try {
           const apiRoot = path.resolve(process.cwd(), 'api');
+          const handlersRoot = path.resolve(apiRoot, '_handlers');
           const cleanPath = url.split('?')[0].replace(/^\/api\//, '');
           const segments = cleanPath.split('/').filter((s) => s && s !== '.' && s !== '..');
           const safeRel = segments.join('/');
           const candidates = [
             path.resolve(apiRoot, `${safeRel}.ts`),
-            path.resolve(apiRoot, safeRel, 'index.ts'),
+            path.resolve(handlersRoot, `${safeRel}.ts`),
+            path.resolve(handlersRoot, safeRel, 'index.ts'),
           ];
           let dynamicId: string | undefined;
           let targetFile = candidates.find(
@@ -35,8 +37,8 @@ function localVercelApiPlugin() {
           );
           if (!targetFile && segments.length >= 2) {
             const parentDir = segments.slice(0, -1).join('/');
-            const dynCandidate = path.resolve(apiRoot, parentDir, '[id].ts');
-            if (dynCandidate.startsWith(apiRoot + path.sep) && fs.existsSync(dynCandidate)) {
+            const dynCandidate = path.resolve(handlersRoot, parentDir, '[id].ts');
+            if (dynCandidate.startsWith(handlersRoot + path.sep) && fs.existsSync(dynCandidate)) {
               targetFile = dynCandidate;
               dynamicId = segments[segments.length - 1];
             }
