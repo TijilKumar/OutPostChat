@@ -76,6 +76,8 @@ function dateLabel(iso: string): string {
   return d.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
+const EMPTY_MESSAGES: ChatMessage[] = [];
+
 export const ChatPane: React.FC<ChatPaneProps> = ({
   conversation,
   onBackMobile,
@@ -84,15 +86,20 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   broadcastToConv,
   ensureConversationKey,
 }) => {
+  const convId = conversation?.id ?? null;
+  const peerId = conversation?.peer.id ?? null;
+
   const user = useAppStore((s) => s.user);
   const privateKeys = useAppStore((s) => s.privateKeys);
-  const conversations = useAppStore((s) => s.conversations);
-  const messagesByConv = useAppStore((s) => s.messagesByConv);
-  const typingByConv = useAppStore((s) => s.typingByConv);
-  const recordingByConv = useAppStore((s) => s.recordingByConv);
-  const pinnedMessageByConv = useAppStore((s) => s.pinnedMessageByConv);
-  const onlineUserIds = useAppStore((s) => s.onlineUserIds);
-  const keyChangesByPeerId = useAppStore((s) => s.keyChangesByPeerId);
+  const rawMessages = useAppStore((s) => (convId ? s.messagesByConv[convId] : undefined)) ?? EMPTY_MESSAGES;
+  const isLoadingMessages = useAppStore((s) =>
+    convId ? Boolean(s.loadingMessagesByConv[convId]) : false
+  );
+  const isPeerTyping = useAppStore((s) => (convId ? Boolean(s.typingByConv[convId]) : false));
+  const isPeerRecording = useAppStore((s) => (convId ? Boolean(s.recordingByConv[convId]) : false));
+  const pinnedMsgId = useAppStore((s) => (convId ? s.pinnedMessageByConv[convId] ?? null : null));
+  const isPeerOnline = useAppStore((s) => (peerId ? Boolean(s.onlineUserIds[peerId]) : false));
+  const peerKeyChange = useAppStore((s) => (peerId ? s.keyChangesByPeerId[peerId] : undefined));
   const verifiedPinsVersion = useAppStore((s) => s.verifiedPinsVersion);
   const wallpaper = useAppStore((s) => s.wallpaper);
   const theme = useAppStore((s) => s.theme);
@@ -143,9 +150,9 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const prevMsgCountRef = useRef<number>(0);
   const viewOnceScheduledRef = useRef<Set<string>>(new Set());
   const edgeSwipeRef = useRef<{ x: number; y: number } | null>(null);
+  const showScrollDownRef = useRef(false);
+  const scrollRafRef = useRef<number | null>(null);
 
-  const rawMessages = conversation ? messagesByConv[conversation.id] ?? [] : [];
-  const pinnedMsgId = conversation ? pinnedMessageByConv[conversation.id] ?? null : null;
   const pinnedMessage = pinnedMsgId
     ? rawMessages.find((m) => m.id === pinnedMsgId) ?? null
     : null;
@@ -701,15 +708,16 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       return;
     }
 
+    const convList = useAppStore.getState().conversations;
     if (target === 'outpostchat') {
-      const botConv = conversations.find((c) => c.isBot || c.peer.username === 'outpostchat');
+      const botConv = convList.find((c) => c.isBot || c.peer.username === 'outpostchat');
       if (botConv) {
         setActiveConversationId(botConv.id);
         return;
       }
     }
 
-    const existing = conversations.find((c) => !c.isBot && c.peer.username === target);
+    const existing = convList.find((c) => !c.isBot && c.peer.username === target);
     if (existing) {
       if (conversation?.id === existing.id) {
         if (window.innerWidth >= 1024) {
@@ -768,10 +776,10 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         user &&
           conversation &&
           !conversation.isBot &&
-          !keyChangesByPeerId[conversation.peer.id] &&
+          !peerKeyChange &&
           isPeerKeyVerifiedLocally(user.id, conversation.peer)
       ),
-    [user, conversation, keyChangesByPeerId, verifiedPinsVersion]
+    [user, conversation, peerKeyChange, verifiedPinsVersion]
   );
 
   const wallpaperClass = `wallpaper-${wallpaper}`;
@@ -780,24 +788,16 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   if (!conversation) {
     return (
       <div className={`h-full w-full flex flex-col items-center justify-center p-6 text-center ${wallpaperClass}`}>
-        <motion.div
-          initial={{ opacity: 0, scale: 0.96 }}
-          animate={{ opacity: 1, scale: 1 }}
-          className="px-5 py-2 rounded-full bg-black/28 dark:bg-[#17212B]/80 backdrop-blur-md text-white text-[13.5px] font-medium shadow-md"
-        >
+        <div className="px-5 py-2 rounded-full bg-black/38 dark:bg-[#17212B]/90 text-white text-[13.5px] font-medium shadow-md">
           Select a chat to start messaging
-        </motion.div>
-        <div className="mt-3 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-black/20 dark:bg-black/30 backdrop-blur-sm text-white/85 text-[11px]">
+        </div>
+        <div className="mt-3 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-black/28 dark:bg-black/45 text-white/85 text-[11px]">
           <Lock className="w-3 h-3" />
           Zero-Knowledge E2EE • Press Ctrl+K to find @username
         </div>
       </div>
     );
   }
-
-  const isPeerOnline = Boolean(onlineUserIds[conversation.peer.id]);
-  const isPeerTyping = Boolean(typingByConv[conversation.id]);
-  const isPeerRecording = Boolean(recordingByConv[conversation.id]);
 
   const handleOpenProfile = () => {
     if (window.innerWidth >= 1024) {
@@ -844,7 +844,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     return <span>@{conversation.peer.username}</span>;
   };
 
-  const emojiDrawerContent = (
+  const emojiDrawerContent = drawerTab ? (
     <>
       <div className="flex items-center justify-between px-3 py-2 border-b border-[var(--tg-border)]">
         <div className="flex gap-1">
@@ -977,7 +977,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           ))}
       </div>
     </>
-  );
+  ) : null;
 
   return (
     <div className="h-full w-full flex overflow-hidden">
@@ -1068,7 +1068,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                           : 'Unverified first contact — tap to verify Safety Number'
                       }
                       className={`${
-                        keyChangesByPeerId[conversation.peer.id]
+                        peerKeyChange
                           ? 'text-rose-400'
                           : isKeyVerifiedOutOfBand
                           ? 'text-emerald-200 md:text-emerald-500 dark:text-emerald-400'
@@ -1201,11 +1201,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         </header>
 
         {/* Public Key Change Security Warning */}
-        {!conversation.isBot && keyChangesByPeerId[conversation.peer.id] && (
-          <div className="relative z-20 px-3 sm:px-4 py-2 bg-rose-500/15 border-b border-rose-500/35 flex items-center justify-between gap-2.5 shrink-0 backdrop-blur-md">
+        {!conversation.isBot && peerKeyChange && (
+          <div className="relative z-20 px-3 sm:px-4 py-2 bg-rose-950/90 border-b border-rose-500/35 flex items-center justify-between gap-2.5 shrink-0">
             <div className="flex items-center gap-2 min-w-0">
-              <ShieldAlert className="w-4 h-4 text-rose-500 dark:text-rose-400 shrink-0" />
-              <span className="text-[11.5px] text-rose-800 dark:text-rose-200 leading-snug truncate">
+              <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
+              <span className="text-[11.5px] text-rose-100 leading-snug truncate">
                 Security notice: <strong>@{conversation.peer.username}</strong>&apos;s encryption keys changed!
               </span>
             </div>
@@ -1220,10 +1220,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         )}
 
         {/* First-Contact Out-of-Band Verification Notice */}
-        {!conversation.isBot &&
-          !keyChangesByPeerId[conversation.peer.id] &&
-          !isKeyVerifiedOutOfBand && (
-            <div className="relative z-20 px-3 sm:px-4 py-1.5 bg-[var(--tg-sidebar)]/85 backdrop-blur-md border-b border-[var(--tg-border)] flex items-center justify-between gap-2 shrink-0">
+        {!conversation.isBot && !peerKeyChange && !isKeyVerifiedOutOfBand && (
+            <div className="relative z-20 px-3 sm:px-4 py-1.5 bg-[var(--tg-sidebar)]/95 border-b border-[var(--tg-border)] flex items-center justify-between gap-2 shrink-0">
               <span className="text-[11px] text-[var(--tg-muted)] truncate">
                 Compare Safety Number with{' '}
                 <strong className="text-[var(--tg-text)]">@{conversation.peer.username}</strong> to verify E2EE identity.
@@ -1240,7 +1238,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
         {/* Telegram Pinned Message Banner */}
         {pinnedMessage && (
-          <div className="relative z-20 px-3 sm:px-4 py-1.5 bg-[var(--tg-sidebar)]/95 backdrop-blur-md border-b border-[var(--tg-border)] flex items-center justify-between gap-2 shrink-0">
+          <div className="relative z-20 px-3 sm:px-4 py-1.5 bg-[var(--tg-sidebar)] border-b border-[var(--tg-border)] flex items-center justify-between gap-2 shrink-0">
             <button
               type="button"
               onClick={() => jumpToMessage(pinnedMessage.id)}
@@ -1304,16 +1302,41 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         {/* Message Stream */}
         <div
           ref={scrollContainerRef}
-          onScroll={(e) => {
-            const el = e.currentTarget;
-            const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-            setShowScrollDown(dist > 180);
+          onScroll={() => {
+            if (scrollRafRef.current !== null) return;
+            scrollRafRef.current = window.requestAnimationFrame(() => {
+              scrollRafRef.current = null;
+              const el = scrollContainerRef.current;
+              if (!el) return;
+              const next = el.scrollHeight - el.scrollTop - el.clientHeight > 180;
+              if (next !== showScrollDownRef.current) {
+                showScrollDownRef.current = next;
+                setShowScrollDown(next);
+              }
+            });
           }}
           className="relative z-10 flex-1 min-h-0 overflow-y-auto overflow-x-hidden tg-scroll px-3 sm:px-6 py-3"
         >
           <div className="max-w-[720px] mx-auto">
-            {visibleMessages.length === 0 && !inChatQuery && (
-              <div className="my-14 mx-auto max-w-[270px] rounded-2xl bg-black/28 dark:bg-[#17212B]/85 backdrop-blur-md p-5 text-center text-white shadow-lg">
+            {visibleMessages.length === 0 && !inChatQuery && isLoadingMessages && (
+              <div className="space-y-3 py-6 px-1 animate-pulse">
+                <div className="flex justify-start">
+                  <div className="h-10 w-44 rounded-[17px] rounded-bl-[4px] bg-black/20 dark:bg-white/10" />
+                </div>
+                <div className="flex justify-end">
+                  <div className="h-12 w-56 rounded-[17px] rounded-br-[4px] bg-black/20 dark:bg-[#2B5278]/50" />
+                </div>
+                <div className="flex justify-start">
+                  <div className="h-14 w-64 rounded-[17px] rounded-bl-[4px] bg-black/20 dark:bg-white/10" />
+                </div>
+                <div className="flex justify-end">
+                  <div className="h-9 w-36 rounded-[17px] rounded-br-[4px] bg-black/20 dark:bg-[#2B5278]/50" />
+                </div>
+              </div>
+            )}
+
+            {visibleMessages.length === 0 && !inChatQuery && !isLoadingMessages && (
+              <div className="my-14 mx-auto max-w-[270px] rounded-2xl bg-black/38 dark:bg-[#17212B]/90 p-5 text-center text-white shadow-lg">
                 <div className="w-11 h-11 rounded-2xl bg-white/15 flex items-center justify-center mx-auto mb-3">
                   <ShieldCheck className="w-6 h-6 text-emerald-300" />
                 </div>
@@ -1340,7 +1363,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 <React.Fragment key={msg.id}>
                   {showDatePill && (
                     <div className="sticky top-2 z-10 flex justify-center my-2.5 pointer-events-none">
-                      <span className="px-3 py-0.5 rounded-full bg-black/28 dark:bg-black/40 backdrop-blur-sm text-white text-[11.5px] font-medium shadow-sm">
+                      <span className="px-3 py-0.5 rounded-full bg-black/40 dark:bg-black/55 text-white text-[11.5px] font-medium shadow-sm">
                         {curDate}
                       </span>
                     </div>
@@ -1766,8 +1789,9 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               </button>
             </div>
             <div className="max-h-64 overflow-y-auto tg-scroll space-y-1">
-              {conversations
-                .filter((c) => !c.isBot)
+              {useAppStore
+                .getState()
+                .conversations.filter((c) => !c.isBot)
                 .map((c) => (
                   <button
                     key={c.id}

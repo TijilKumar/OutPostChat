@@ -161,6 +161,20 @@ export default defineConfig(({ mode }) => {
         '@': path.resolve(__dirname, 'src'),
       },
     },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id: string) {
+            if (!id.includes('node_modules')) return;
+            if (id.includes('@supabase')) return 'supabase';
+            if (id.includes('framer-motion')) return 'motion';
+            if (id.includes('lucide-react')) return 'icons';
+            if (id.includes('@noble')) return 'crypto';
+            if (/[/\\](react|react-dom|scheduler|zustand)[/\\]/.test(id)) return 'react';
+          },
+        },
+      },
+    },
     server: {
       port: 5173,
       strictPort: false,

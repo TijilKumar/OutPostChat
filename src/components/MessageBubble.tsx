@@ -532,7 +532,7 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
         setSwipeX(0);
       }}
       style={swipeX > 0 ? { transform: `translate3d(${swipeX}px, 0, 0)` } : undefined}
-      className={`group relative flex items-end gap-1.5 rounded-xl transition-transform duration-150 ease-out ${
+      className={`tg-msg-row group relative flex items-end gap-1.5 rounded-xl transition-transform duration-150 ease-out ${
         isHighlighted ? 'bg-[var(--tg-accent)]/20 py-1 px-1.5' : ''
       } ${isOwn ? 'justify-end' : 'justify-start'} ${isGroupEnd ? 'mb-2.5' : 'mb-[3px]'}`}
     >
@@ -542,7 +542,7 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
             transform: `translateY(-50%) scale(${Math.min(1, 0.5 + swipeX / 75)})`,
             opacity: Math.min(1, swipeX / 36),
           }}
-          className="pointer-events-none absolute -left-8 top-1/2 w-7 h-7 rounded-full bg-black/35 backdrop-blur-sm text-white flex items-center justify-center"
+          className="pointer-events-none absolute -left-8 top-1/2 w-7 h-7 rounded-full bg-black/55 text-white flex items-center justify-center"
         >
           <CornerUpLeft className="w-3.5 h-3.5" />
         </div>
@@ -751,7 +751,7 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
               {/* Animated GIF */}
               {payload.kind === 'gif' && tenorGifUrl && (
                 <div className="relative mb-1 rounded-xl overflow-hidden">
-                  <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/55 backdrop-blur-sm text-[9px] font-bold tracking-widest text-white">
+                  <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/65 text-[9px] font-bold tracking-widest text-white">
                     GIF
                   </span>
                   <img

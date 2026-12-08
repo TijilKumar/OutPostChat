@@ -6,8 +6,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
-  await ensureBlazeSeeded();
-  const auth = await authenticateRequest(req);
+  const [, auth] = await Promise.all([ensureBlazeSeeded(), authenticateRequest(req)]);
   if (!auth) {
     return res.status(401).json({ error: 'Not authenticated' });
   }

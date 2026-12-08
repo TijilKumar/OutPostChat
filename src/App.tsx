@@ -1,5 +1,4 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
 import { AuthScreen } from './components/AuthScreen';
 
 const AdminDashboard = lazy(() =>
@@ -33,7 +32,22 @@ import type {
   SystemBannerState,
 } from './types';
 
+function useIsMobile(): boolean {
+  const [isMobile, setIsMobile] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 768 : false
+  );
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 767px)');
+    const onChange = () => setIsMobile(mq.matches);
+    onChange();
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+  return isMobile;
+}
+
 export function App() {
+  const isMobile = useIsMobile();
   const user = useAppStore((s) => s.user);
   const privateKeys = useAppStore((s) => s.privateKeys);
   const authChecked = useAppStore((s) => s.authChecked);
@@ -48,10 +62,12 @@ export function App() {
   const setConversations = useAppStore((s) => s.setConversations);
   const setActiveConversationId = useAppStore((s) => s.setActiveConversationId);
   const setMessages = useAppStore((s) => s.setMessages);
+  const setConvLoadingMessages = useAppStore((s) => s.setConvLoadingMessages);
   const setActiveView = useAppStore((s) => s.setActiveView);
   const setSystemState = useAppStore((s) => s.setSystemState);
   const updatePrivacy = useAppStore((s) => s.updatePrivacy);
   const seenNotifiedMsgIdsRef = useRef<Set<string>>(new Set());
+  const prefetchedConvsRef = useRef<Set<string>>(new Set());
 
   // Sync Service Worker + Web Push subscription when permission is already granted
   useEffect(() => {
@@ -108,24 +124,24 @@ export function App() {
     return () => window.removeEventListener('popstate', checkRoute);
   }, [user, setActiveView]);
 
-  // Bootstrap system status & existing HttpOnly session
+  // Bootstrap system status & existing HttpOnly session in parallel
   useEffect(() => {
     let active = true;
     const init = async () => {
-      try {
-        const sys = await apiFetch<SystemBannerState>('/api/system/status');
-        if (active) setSystemState(sys);
-      } catch {
-        // Ignore
+      const [sysRes, meRes] = await Promise.allSettled([
+        apiFetch<SystemBannerState>('/api/system/status'),
+        apiFetch<{ user: AuthSessionUser }>('/api/auth/me'),
+      ]);
+      if (!active) return;
+      if (sysRes.status === 'fulfilled') {
+        setSystemState(sysRes.value);
       }
-      try {
-        const me = await apiFetch<{ user: AuthSessionUser }>('/api/auth/me');
-        if (active) setAuthUser(me.user);
-      } catch {
-        if (active) setAuthUser(null, null);
-      } finally {
-        if (active) setAuthChecked(true);
+      if (meRes.status === 'fulfilled') {
+        setAuthUser(meRes.value.user);
+      } else {
+        setAuthUser(null, null);
       }
+      setAuthChecked(true);
     };
     void init();
     return () => {
@@ -316,6 +332,36 @@ export function App() {
       };
 
       setConversations([botConv, ...hydrated]);
+
+      // Silently prefetch messages for top 3 recent chats so opening them is instant
+      const topToPrefetch = hydrated
+        .filter((c): c is ConversationSummary => Boolean(c) && !c.isBot && !prefetchedConvsRef.current.has(c.id))
+        .slice(0, 3);
+      if (topToPrefetch.length > 0) {
+        void (async () => {
+          for (const conv of topToPrefetch) {
+            if (prefetchedConvsRef.current.has(conv.id)) continue;
+            prefetchedConvsRef.current.add(conv.id);
+            const alreadyLoaded = (useAppStore.getState().messagesByConv[conv.id]?.length ?? 0) > 0;
+            if (alreadyLoaded) continue;
+            try {
+              const res = await apiFetch<{ messages: EncryptedMessageRecord[] }>(
+                `/api/messages?conversationId=${encodeURIComponent(conv.id)}`
+              );
+              const decrypted = await decryptRecordsForConv(conv, res.messages);
+              setMessages(conv.id, decrypted);
+              void prefetchRatchetSession({
+                userId: user.id,
+                identityPrivateKey: privateKeys.identityPrivateKey,
+                convId: conv.id,
+                peerId: conv.peer.id,
+              });
+            } catch {
+              // Ignore prefetch errors
+            }
+          }
+        })();
+      }
     } catch {
       // Ignore transient errors
     }
@@ -329,6 +375,10 @@ export function App() {
   const loadMessagesForConversation = useCallback(
     async (conv: ConversationSummary) => {
       if (!user || !privateKeys || conv.isBot) return;
+      const hasCached = (useAppStore.getState().messagesByConv[conv.id]?.length ?? 0) > 0;
+      if (!hasCached) {
+        setConvLoadingMessages(conv.id, true);
+      }
       try {
         const res = await apiFetch<{ messages: EncryptedMessageRecord[] }>(
           `/api/messages?conversationId=${encodeURIComponent(conv.id)}`
@@ -342,10 +392,10 @@ export function App() {
           peerId: conv.peer.id,
         });
       } catch {
-        // Ignore
+        setConvLoadingMessages(conv.id, false);
       }
     },
-    [user, privateKeys, decryptRecordsForConv, setMessages]
+    [user, privateKeys, decryptRecordsForConv, setMessages, setConvLoadingMessages]
   );
 
   const activeConversation = conversations.find((c) => c.id === activeConversationId) ?? null;
@@ -463,78 +513,82 @@ export function App() {
         </div>
       )}
 
-      {/* Desktop Resizable Two-Pane Layout */}
-      <div className="hidden md:flex flex-1 min-h-0 w-full">
-        <div style={{ width: sidebarWidth }} className="shrink-0 h-full">
-          <Sidebar
-            onOpenProfile={() => setProfileOpen(true)}
-            onOpenPrivacy={() => setPrivacyOpen(true)}
-            onSelectConversation={handleSelectConversation}
-            onStartDirectCall={startVoiceCall}
-          />
+      {isMobile ? (
+        /* Mobile Single-Pane Slide Layout (pure compositor-thread CSS translate3d) */
+        <div className="relative flex-1 h-full min-h-0 w-full overflow-hidden">
+          <div
+            style={{
+              transform:
+                isMobileChatOpen && activeConversation
+                  ? 'translate3d(-24%, 0, 0)'
+                  : 'translate3d(0, 0, 0)',
+              opacity: isMobileChatOpen && activeConversation ? 0.55 : 1,
+            }}
+            className="tg-mobile-pane absolute inset-0 w-full h-full flex flex-col overflow-hidden"
+          >
+            <Sidebar
+              onOpenProfile={() => setProfileOpen(true)}
+              onOpenPrivacy={() => setPrivacyOpen(true)}
+              onSelectConversation={handleSelectConversation}
+              onStartDirectCall={startVoiceCall}
+            />
+          </div>
+
+          <div
+            style={{
+              transform:
+                isMobileChatOpen && activeConversation
+                  ? 'translate3d(0, 0, 0)'
+                  : 'translate3d(100%, 0, 0)',
+            }}
+            aria-hidden={!(isMobileChatOpen && activeConversation)}
+            className={`tg-mobile-pane absolute inset-0 w-full h-full flex flex-col overflow-hidden bg-[var(--tg-bg)] shadow-[-12px_0_32px_rgba(0,0,0,0.45)] ${
+              isMobileChatOpen && activeConversation ? 'pointer-events-auto' : 'pointer-events-none'
+            }`}
+          >
+            <ChatPane
+              conversation={activeConversation}
+              onBackMobile={() => setIsMobileChatOpen(false)}
+              onStartCall={startVoiceCall}
+              onOpenOwnProfile={() => setProfileOpen(true)}
+              broadcastToConv={broadcastToConv as never}
+              ensureConversationKey={ensureConversationKey}
+            />
+          </div>
         </div>
+      ) : (
+        /* Desktop Resizable Two-Pane Layout */
+        <div className="flex flex-1 min-h-0 w-full">
+          <div style={{ width: sidebarWidth }} className="shrink-0 h-full">
+            <Sidebar
+              onOpenProfile={() => setProfileOpen(true)}
+              onOpenPrivacy={() => setPrivacyOpen(true)}
+              onSelectConversation={handleSelectConversation}
+              onStartDirectCall={startVoiceCall}
+            />
+          </div>
 
-        {/* Drag Resize Handle */}
-        <div
-          onMouseDown={() => {
-            resizingRef.current = true;
-          }}
-          className="w-[3px] -ml-[1.5px] z-10 cursor-col-resize hover:bg-[var(--tg-accent)]/60 transition-colors shrink-0"
-          title="Drag to resize sidebar"
-        />
-
-        <main className="flex-1 min-w-0 h-full">
-          <ChatPane
-            conversation={activeConversation}
-            onBackMobile={() => setIsMobileChatOpen(false)}
-            onStartCall={startVoiceCall}
-            onOpenOwnProfile={() => setProfileOpen(true)}
-            broadcastToConv={broadcastToConv as never}
-            ensureConversationKey={ensureConversationKey}
+          {/* Drag Resize Handle */}
+          <div
+            onMouseDown={() => {
+              resizingRef.current = true;
+            }}
+            className="w-[3px] -ml-[1.5px] z-10 cursor-col-resize hover:bg-[var(--tg-accent)]/60 transition-colors shrink-0"
+            title="Drag to resize sidebar"
           />
-        </main>
-      </div>
 
-      {/* Mobile Single-Pane Slide Layout (60fps GPU parallax like Telegram Mobile) */}
-      <div className="md:hidden relative flex-1 h-full min-h-0 w-full overflow-hidden">
-        <motion.div
-          animate={{
-            x: isMobileChatOpen && activeConversation ? '-24%' : '0%',
-            opacity: isMobileChatOpen && activeConversation ? 0.55 : 1,
-          }}
-          transition={{ type: 'tween', duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
-          className="absolute inset-0 w-full h-full flex flex-col overflow-hidden will-change-transform"
-        >
-          <Sidebar
-            onOpenProfile={() => setProfileOpen(true)}
-            onOpenPrivacy={() => setPrivacyOpen(true)}
-            onSelectConversation={handleSelectConversation}
-            onStartDirectCall={startVoiceCall}
-          />
-        </motion.div>
-
-        <AnimatePresence initial={false}>
-          {isMobileChatOpen && activeConversation && (
-            <motion.div
-              key="mobile-chat"
-              initial={{ x: '100%' }}
-              animate={{ x: 0 }}
-              exit={{ x: '100%' }}
-              transition={{ type: 'tween', duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
-              className="absolute inset-0 w-full h-full flex flex-col overflow-hidden bg-[var(--tg-bg)] shadow-[-12px_0_32px_rgba(0,0,0,0.45)] will-change-transform"
-            >
-              <ChatPane
-                conversation={activeConversation}
-                onBackMobile={() => setIsMobileChatOpen(false)}
-                onStartCall={startVoiceCall}
-                onOpenOwnProfile={() => setProfileOpen(true)}
-                broadcastToConv={broadcastToConv as never}
-                ensureConversationKey={ensureConversationKey}
-              />
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
+          <main className="flex-1 min-w-0 h-full">
+            <ChatPane
+              conversation={activeConversation}
+              onBackMobile={() => setIsMobileChatOpen(false)}
+              onStartCall={startVoiceCall}
+              onOpenOwnProfile={() => setProfileOpen(true)}
+              broadcastToConv={broadcastToConv as never}
+              ensureConversationKey={ensureConversationKey}
+            />
+          </main>
+        </div>
+      )}
 
       {/* Modals & Encrypted Voice Call UI */}
       {profileOpen && <ProfileModal onClose={() => setProfileOpen(false)} />}

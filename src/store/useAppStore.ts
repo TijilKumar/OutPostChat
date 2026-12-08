@@ -26,6 +26,7 @@ interface AppState {
   conversations: ConversationSummary[];
   activeConversationId: string | null;
   messagesByConv: Record<string, ChatMessage[]>;
+  loadingMessagesByConv: Record<string, boolean>;
   typingByConv: Record<string, boolean>;
   recordingByConv: Record<string, boolean>;
   pinnedMessageByConv: Record<string, string | null>;
@@ -65,6 +66,7 @@ interface AppState {
   upsertConversation: (conv: ConversationSummary) => void;
   setActiveConversationId: (id: string | null) => void;
   setMessages: (convId: string, msgs: ChatMessage[]) => void;
+  setConvLoadingMessages: (convId: string, loading: boolean) => void;
   appendOrUpdateMessage: (convId: string, msg: ChatMessage) => void;
   removeMessage: (convId: string, messageId: string) => void;
   setTyping: (convId: string, isTyping: boolean) => void;
@@ -117,6 +119,7 @@ export const useAppStore = create<AppState>((set) => ({
   conversations: [],
   activeConversationId: null,
   messagesByConv: {},
+  loadingMessagesByConv: {},
   typingByConv: {},
   recordingByConv: {},
   pinnedMessageByConv: {},
@@ -187,7 +190,23 @@ export const useAppStore = create<AppState>((set) => ({
         ...s.messagesByConv,
         [convId]: msgs,
       },
+      loadingMessagesByConv: {
+        ...s.loadingMessagesByConv,
+        [convId]: false,
+      },
     })),
+
+  setConvLoadingMessages: (convId, loading) =>
+    set((s) =>
+      Boolean(s.loadingMessagesByConv[convId]) === loading
+        ? s
+        : {
+            loadingMessagesByConv: {
+              ...s.loadingMessagesByConv,
+              [convId]: loading,
+            },
+          }
+    ),
 
   appendOrUpdateMessage: (convId, msg) =>
     set((s) => {
@@ -359,6 +378,7 @@ export const useAppStore = create<AppState>((set) => ({
       conversations: [],
       activeConversationId: null,
       messagesByConv: {},
+      loadingMessagesByConv: {},
       typingByConv: {},
       keyChangesByPeerId: {},
       conversationKeys: {},
