@@ -830,6 +830,62 @@ describe('API Hardening, Zero-IDOR, Immutable Username & Blaze 404 Guard', () =>
       bundle: { oneTimePrekey: { keyId: string } | null };
     };
     expect(b2.bundle.oneTimePrekey).toBeNull();
+
+    // 5. Rotating signed prekey (or passing replaceAll) must purge stale old OPKs
+    const staleOpks = generateOneTimePrekeys(1);
+    const uploadRotatedOld = createMockReqRes({
+      method: 'POST',
+      cookies: chalCookies,
+      headers: { 'x-outpost-csrf': chalCookies.outpost_csrf },
+      body: {
+        signedPrekeyId: spk.keyId,
+        signedPrekeyPublic: spk.publicKey,
+        signedPrekeySignature: spk.signature,
+        oneTimePrekeys: [{ keyId: staleOpks[0].keyId, publicKey: staleOpks[0].publicKey }],
+      },
+    });
+    await prekeysHandler(uploadRotatedOld.req, uploadRotatedOld.res);
+    expect(uploadRotatedOld.getResult().statusCode).toBe(200);
+
+    const spk2 = generateSignedPrekey(keys.privateKeys.signingPrivateKey, 8);
+    const freshOpks = generateOneTimePrekeys(1);
+    const uploadNewDevice = createMockReqRes({
+      method: 'POST',
+      cookies: chalCookies,
+      headers: { 'x-outpost-csrf': chalCookies.outpost_csrf },
+      body: {
+        signedPrekeyId: spk2.keyId,
+        signedPrekeyPublic: spk2.publicKey,
+        signedPrekeySignature: spk2.signature,
+        replaceAll: true,
+        oneTimePrekeys: [{ keyId: freshOpks[0].keyId, publicKey: freshOpks[0].publicKey }],
+      },
+    });
+    await prekeysHandler(uploadNewDevice.req, uploadNewDevice.res);
+    expect(uploadNewDevice.getResult().statusCode).toBe(200);
+
+    const fetchNew = createMockReqRes({
+      method: 'GET',
+      cookies: chalCookies,
+      query: { userId: chalUserId },
+    });
+    await prekeysHandler(fetchNew.req, fetchNew.res);
+    const bNew = fetchNew.getResult().jsonBody as {
+      bundle: { signedPrekeyId: number; oneTimePrekey: { keyId: string } | null };
+    };
+    expect(bNew.bundle.signedPrekeyId).toBe(spk2.keyId);
+    expect(bNew.bundle.oneTimePrekey?.keyId).toBe(freshOpks[0].keyId);
+
+    const fetchAfterExhaust = createMockReqRes({
+      method: 'GET',
+      cookies: chalCookies,
+      query: { userId: chalUserId },
+    });
+    await prekeysHandler(fetchAfterExhaust.req, fetchAfterExhaust.res);
+    const bAfter = fetchAfterExhaust.getResult().jsonBody as {
+      bundle: { oneTimePrekey: { keyId: string } | null };
+    };
+    expect(bAfter.bundle.oneTimePrekey).toBeNull();
   });
 
   it('enforces 4-hour device signup cooldown and bans both IP and device on admin ban_user', async () => {

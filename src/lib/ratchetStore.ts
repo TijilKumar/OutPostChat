@@ -10,6 +10,7 @@ export interface LocalPrekeyStore {
   };
   oneTimePrekeys: Record<string, { keyId: string; publicKey: string; privateKey: string }>;
   synced?: boolean;
+  syncedVersion?: number;
 }
 
 const DB_NAME = 'outpostchat_ratchet_v3';

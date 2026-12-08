@@ -116,6 +116,8 @@ async function prefetchRatchetSessionUnlocked(params: {
   }
 }
 
+const PREKEY_SYNC_VERSION = 2;
+
 export async function ensureLocalPrekeysPublished(
   userId: string,
   signingPrivateKeyBase64: string
@@ -125,6 +127,7 @@ export async function ensureLocalPrekeysPublished(
     try {
       let store = await getLocalPrekeys(userId);
       let needsUpload = false;
+      let replaceAll = false;
 
       if (!store) {
         const spk = generateSignedPrekey(signingPrivateKeyBase64);
@@ -140,17 +143,25 @@ export async function ensureLocalPrekeysPublished(
           },
           oneTimePrekeys: map,
           synced: false,
+          syncedVersion: PREKEY_SYNC_VERSION,
         };
         await saveLocalPrekeys(userId, store);
         needsUpload = true;
-      } else if (Object.keys(store.oneTimePrekeys).length < 4) {
-        const opks = generateOneTimePrekeys(8);
-        for (const k of opks) store.oneTimePrekeys[k.keyId] = k;
-        store.synced = false;
-        await saveLocalPrekeys(userId, store);
-        needsUpload = true;
-      } else if (store.synced === false) {
-        needsUpload = true;
+        replaceAll = true;
+      } else {
+        if (Object.keys(store.oneTimePrekeys).length < 4) {
+          const opks = generateOneTimePrekeys(8);
+          for (const k of opks) store.oneTimePrekeys[k.keyId] = k;
+          store.synced = false;
+          await saveLocalPrekeys(userId, store);
+          needsUpload = true;
+        }
+        if (store.syncedVersion !== PREKEY_SYNC_VERSION) {
+          replaceAll = true;
+          needsUpload = true;
+        } else if (store.synced === false) {
+          needsUpload = true;
+        }
       }
 
       if (needsUpload && store) {
@@ -160,6 +171,7 @@ export async function ensureLocalPrekeysPublished(
             signedPrekeyId: store.signedPrekey.keyId,
             signedPrekeyPublic: store.signedPrekey.publicKey,
             signedPrekeySignature: store.signedPrekey.signature,
+            replaceAll,
             oneTimePrekeys: Object.values(store.oneTimePrekeys).map((k) => ({
               keyId: k.keyId,
               publicKey: k.publicKey,
@@ -167,6 +179,7 @@ export async function ensureLocalPrekeysPublished(
           }),
         });
         store.synced = true;
+        store.syncedVersion = PREKEY_SYNC_VERSION;
         await saveLocalPrekeys(userId, store);
       }
     } catch {
@@ -362,6 +375,9 @@ async function decryptForConversationUnlocked(params: {
     const opkPriv = header.x3dh.opkId
       ? await peekLocalOneTimePrekey(user.id, header.x3dh.opkId)
       : null;
+    if (header.x3dh.opkId && !opkPriv) {
+      return { mismatch: true as const };
+    }
 
     const responderState = await initResponderRatchetSession({
       myIdentityPrivateKeyBase64: privateKeys.identityPrivateKey,

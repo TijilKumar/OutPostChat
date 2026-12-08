@@ -11,6 +11,7 @@ const uploadPrekeysSchema = z
     signedPrekeyId: z.number().int().min(1).max(2_000_000_000),
     signedPrekeyPublic: z.string().min(32).max(128),
     signedPrekeySignature: z.string().min(64).max(200),
+    replaceAll: z.boolean().optional(),
     oneTimePrekeys: z
       .array(
         z
@@ -44,8 +45,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(400).json({ error: 'Invalid prekey bundle' });
     }
 
-    const { signedPrekeyId, signedPrekeyPublic, signedPrekeySignature, oneTimePrekeys } =
-      parsed.data;
+    const {
+      signedPrekeyId,
+      signedPrekeyPublic,
+      signedPrekeySignature,
+      replaceAll,
+      oneTimePrekeys,
+    } = parsed.data;
 
     // Verify Ed25519 signature over the signed prekey using the user's signingPublicKey
     try {
@@ -64,6 +70,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     if (isSupabaseConfigured()) {
       const sb = getSupabaseAdmin();
+      const { data: existingUser } = await sb
+        .from('users')
+        .select('signed_prekey_id')
+        .eq('id', auth.user.id)
+        .maybeSingle();
+
+      const shouldPurgeOld =
+        Boolean(replaceAll) || existingUser?.signed_prekey_id !== signedPrekeyId;
+
+      if (shouldPurgeOld) {
+        await sb.from('user_prekeys').delete().eq('user_id', auth.user.id);
+      }
+
       await sb
         .from('users')
         .update({
@@ -86,6 +105,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     const db = getSandboxDb();
     const u = db.users.find((x) => x.id === auth.user.id);
+    const shouldPurgeOld = Boolean(replaceAll) || u?.signed_prekey_id !== signedPrekeyId;
+    if (shouldPurgeOld) {
+      db.user_prekeys = db.user_prekeys.filter((p) => p.user_id !== auth.user.id);
+    }
     if (u) {
       u.signed_prekey_id = signedPrekeyId;
       u.signed_prekey_public = signedPrekeyPublic;
@@ -129,12 +152,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return res.status(200).json({ available: false });
       }
 
-      // Pop & delete 1 one-time prekey atomically so it is never reused
+      // Pop & delete 1 one-time prekey atomically so it is never reused (prefer newest batch)
       const { data: candidate } = await sb
         .from('user_prekeys')
         .select('id, key_id, public_key')
         .eq('user_id', userId)
-        .order('created_at', { ascending: true })
+        .order('created_at', { ascending: false })
         .limit(1)
         .maybeSingle();
 
