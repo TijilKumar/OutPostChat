@@ -40,6 +40,7 @@ import {
 } from '../lib/pushClient';
 import { useAppStore } from '../store/useAppStore';
 import type { ConversationSummary, PublicUser } from '../types';
+import { AppDownloadLinks } from './AppDownloadLinks';
 import { Avatar } from './Avatar';
 import { CreateGroupModal } from './GroupModal';
 import { isVerifiedAccount, VerifiedBadge } from './VerifiedBadge';
@@ -1327,6 +1328,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     Blaze Command Center
                   </button>
                 )}
+
+                <AppDownloadLinks variant="drawer" />
               </div>
 
               <div className="p-3 border-t border-[var(--tg-border)] pb-safe">

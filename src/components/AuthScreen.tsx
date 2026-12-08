@@ -22,6 +22,7 @@ import {
 import { createSrpEnrollment, prepareSrpProof } from '../lib/srp';
 import { useAppStore } from '../store/useAppStore';
 import type { AuthSessionUser } from '../types';
+import { AppDownloadLinks } from './AppDownloadLinks';
 
 export const AuthScreen: React.FC = () => {
   const user = useAppStore((s) => s.user);
@@ -213,7 +214,7 @@ export const AuthScreen: React.FC = () => {
   }
 
   return (
-    <div className="relative min-h-[100dvh] w-full flex flex-col items-center justify-center bg-[var(--tg-bg)] p-4 overflow-y-auto">
+    <div className="relative min-h-[100dvh] w-full flex flex-col items-center justify-center bg-[var(--tg-bg)] px-4 py-8 overflow-y-auto">
       {/* Top-Right Theme Toggle */}
       <button
         type="button"
@@ -445,6 +446,8 @@ export const AuthScreen: React.FC = () => {
             </div>
           </div>
         </motion.div>
+
+        <AppDownloadLinks variant="auth" />
       </div>
     </div>
   );

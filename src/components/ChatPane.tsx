@@ -42,6 +42,7 @@ import type {
   MessageKind,
   PublicUser,
 } from '../types';
+import { AppDownloadLinks } from './AppDownloadLinks';
 import { Avatar } from './Avatar';
 import { EditGroupModal } from './GroupModal';
 import { MessageBubble } from './MessageBubble';
@@ -827,6 +828,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           <Lock className="w-3 h-3" />
           Zero-Knowledge E2EE • Press Ctrl+K to find @username
         </div>
+        <AppDownloadLinks variant="empty-chat" />
       </div>
     );
   }
