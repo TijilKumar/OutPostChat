@@ -12,14 +12,19 @@ import {
   Lock,
   LogOut,
   Menu,
+  MessageCircle,
+  MessageSquarePlus,
   Mic,
   Moon,
+  MoreVertical,
   Phone,
   Pin,
   PinOff,
   Search,
+  Settings,
   Shield,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Sun,
   User,
@@ -266,7 +271,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const isBlaze = user?.username === 'blaze' && user?.role === 'SUPER_ADMIN';
 
   return (
-    <aside className="relative h-full w-full flex flex-col bg-[var(--tg-sidebar)] md:border-r md:border-[var(--tg-border)] select-none transition-colors duration-200">
+    <aside className="relative h-full w-full flex flex-col bg-[var(--tg-bg)] md:bg-[var(--tg-sidebar)] md:border-r md:border-[var(--tg-border)] select-none transition-colors duration-200">
       {/* ===================================================================== */}
       {/* DESKTOP TOP HEADER: Telegram Desktop / Web K Pill Search + Hamburger  */}
       {/* ===================================================================== */}
@@ -383,127 +388,88 @@ export const Sidebar: React.FC<SidebarProps> = ({
       )}
 
       {/* ===================================================================== */}
-      {/* MOBILE TOP HEADER: Classic Telegram Android Blue/Dark Bar + Tabs      */}
+      {/* MOBILE TOP HEADER: Clean Minimal Header + Rounded Pill Search Bar     */}
       {/* ===================================================================== */}
-      <div className="md:hidden bg-[#517DA2] text-white dark:bg-[#17212B] dark:text-[#F5F5F5] shrink-0 shadow-[0_1px_3px_rgba(0,0,0,0.18)] pt-safe">
-        <div className="h-14 px-2 flex items-center justify-between gap-2">
-          {mobileSearchOpen ? (
-            <div className="flex-1 flex items-center gap-1.5">
+      <div className="md:hidden bg-[var(--tg-bg)] text-[var(--tg-text)] shrink-0 pt-safe">
+        <div className="h-[52px] px-4 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <img
+              src="/logo.png"
+              alt="OutPostChat"
+              className="w-7 h-7 rounded-xl object-cover shadow-sm shrink-0"
+            />
+            <span className="text-[21px] font-bold tracking-tight leading-tight truncate">
+              OutPostChat
+            </span>
+          </div>
+
+          <div className="flex items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+              aria-label="Toggle theme"
+              className="w-9 h-9 rounded-full active:bg-[var(--tg-surface)] text-[var(--tg-muted)] hover:text-[var(--tg-text)] flex items-center justify-center transition cursor-pointer"
+            >
+              {theme === 'dark' ? (
+                <Sun className="w-[19px] h-[19px]" />
+              ) : (
+                <Moon className="w-[19px] h-[19px]" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(true)}
+              aria-label="Open menu"
+              className="w-9 h-9 -mr-1.5 rounded-full active:bg-[var(--tg-surface)] text-[var(--tg-muted)] hover:text-[var(--tg-text)] flex items-center justify-center transition cursor-pointer"
+            >
+              <MoreVertical className="w-5 h-5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Floating Rounded Pill Search Bar */}
+        <div className="px-3.5 pb-2.5">
+          <div className="h-10 rounded-full px-3.5 bg-[var(--tg-sidebar)] dark:bg-[#17212B] border border-[var(--tg-border)] flex items-center gap-2.5 shadow-sm">
+            {mobileSearchOpen || searchQuery ? (
               <button
                 type="button"
                 onClick={() => {
                   setMobileSearchOpen(false);
                   setSearchQuery('');
+                  mobileSearchRef.current?.blur();
                 }}
-                className="p-2 rounded-full active:bg-white/15 cursor-pointer"
                 aria-label="Close search"
+                className="text-[var(--tg-accent)] active:scale-90 transition cursor-pointer shrink-0"
               >
-                <ArrowLeft className="w-5 h-5" />
+                <ArrowLeft className="w-[18px] h-[18px]" />
               </button>
-              <input
-                ref={mobileSearchRef}
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search @username or chats..."
-                className="flex-1 bg-transparent text-[16px] py-1.5 placeholder:text-white/65 focus:outline-none"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery('')}
-                  className="p-2 opacity-80 active:opacity-100 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              )}
-            </div>
-          ) : (
-            <>
-              <div className="flex items-center gap-3 min-w-0">
-                <button
-                  type="button"
-                  onClick={() => setDrawerOpen(true)}
-                  aria-label="Open menu"
-                  className="p-2.5 rounded-full active:bg-white/15 transition cursor-pointer shrink-0"
-                >
-                  <Menu className="w-5 h-5" />
-                </button>
-                <span className="text-[20px] font-semibold tracking-tight leading-tight truncate">
-                  OutPostChat
-                </span>
-              </div>
-
-              <div className="flex items-center gap-0.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-                  aria-label="Toggle theme"
-                  className="p-2.5 rounded-full active:bg-white/15 transition cursor-pointer"
-                >
-                  {theme === 'dark' ? (
-                    <Sun className="w-[19px] h-[19px]" />
-                  ) : (
-                    <Moon className="w-[19px] h-[19px]" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={openSearchMode}
-                  aria-label="Search users"
-                  className="p-2.5 rounded-full active:bg-white/15 transition cursor-pointer"
-                >
-                  <Search className="w-5 h-5" />
-                </button>
-              </div>
-            </>
-          )}
-        </div>
-
-        {/* Telegram Android Integrated Folder Tabs inside Header */}
-        {!mobileSearchOpen && (
-          <div className="px-3 flex items-center gap-5 border-t border-white/10 dark:border-[var(--tg-border)]">
-            {([
-              { id: 'all', label: 'All' },
-              { id: 'unread', label: 'Unread' },
-              { id: 'pinned', label: 'Pinned' },
-            ] as const).map((tab) => {
-              const active = folderTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setFolderTab(tab.id)}
-                  className={`relative py-2.5 text-[13.5px] font-semibold transition cursor-pointer flex items-center gap-1.5 ${
-                    active
-                      ? 'text-white dark:text-[#64B5F6]'
-                      : 'text-white/70 dark:text-[var(--tg-muted)]'
-                  }`}
-                >
-                  <span>{tab.label}</span>
-                  {tab.id === 'unread' && totalUnread > 0 && (
-                    <span
-                      className={`px-1.5 min-w-[18px] h-[18px] rounded-full text-[10px] font-bold flex items-center justify-center tabular-nums ${
-                        active
-                          ? 'bg-white text-[#517DA2] dark:bg-[#4EA4F6] dark:text-white'
-                          : 'bg-white/25 text-white dark:bg-[var(--tg-surface)] dark:text-[var(--tg-muted)]'
-                      }`}
-                    >
-                      {totalUnread}
-                    </span>
-                  )}
-                  {active && (
-                    <motion.div
-                      layoutId="tgMobileFolderLine"
-                      transition={{ type: 'spring', stiffness: 450, damping: 34 }}
-                      className="absolute bottom-0 left-0 right-0 h-[3px] rounded-t-full bg-white dark:bg-[#4EA4F6]"
-                    />
-                  )}
-                </button>
-              );
-            })}
+            ) : (
+              <Search className="w-[18px] h-[18px] text-[var(--tg-muted)] shrink-0" />
+            )}
+            <input
+              ref={mobileSearchRef}
+              type="text"
+              value={searchQuery}
+              onFocus={() => setMobileSearchOpen(true)}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search Chats or @username"
+              className="flex-1 min-w-0 bg-transparent text-[15px] text-[var(--tg-text)] placeholder:text-[var(--tg-muted)] focus:outline-none"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  mobileSearchRef.current?.focus();
+                }}
+                aria-label="Clear search"
+                className="p-1 rounded-full text-[var(--tg-muted)] active:text-[var(--tg-text)] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
-        )}
+        </div>
       </div>
 
       {/* Push Notification Opt-in Strip */}
@@ -629,7 +595,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         /* =================================================================== */
         /* CHAT LIST ROWS (Distinct Desktop rounded steel-blue vs Mobile full) */
         /* =================================================================== */
-        <div className="flex-1 overflow-y-auto tg-scroll py-1 pb-24">
+        <div className="flex-1 overflow-y-auto tg-scroll py-1 pb-28 md:pb-24">
           {sortedConversations.length === 0 ? (
             <div className="flex flex-col items-center justify-center text-center px-6 py-20">
               <img
@@ -842,7 +808,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       )}
 
-      {/* Telegram Floating Action Button (Prominent on Mobile, Subtle on Desktop) */}
+      {/* Floating Action Button (Positioned above bottom pill on Mobile) */}
       {!isSearching && (
         <motion.button
           whileTap={{ scale: 0.92 }}
@@ -851,10 +817,78 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onClick={openSearchMode}
           aria-label="New encrypted message"
           title="New encrypted chat (Ctrl+K)"
-          className="absolute bottom-5 right-5 z-20 w-14 h-14 md:w-12 md:h-12 rounded-full bg-[var(--tg-accent)] hover:bg-[var(--tg-accent-hover)] text-white shadow-[0_6px_22px_rgba(51,144,236,0.42)] flex items-center justify-center transition-colors cursor-pointer"
+          className="absolute bottom-[90px] right-4 md:bottom-5 md:right-5 z-20 w-[52px] h-[52px] md:w-12 md:h-12 rounded-full bg-[var(--tg-accent)] hover:bg-[var(--tg-accent-hover)] text-white shadow-[0_6px_22px_rgba(51,144,236,0.45)] flex items-center justify-center transition-colors cursor-pointer"
         >
-          <Edit3 className="w-6 h-6 md:w-5 md:h-5" />
+          <MessageSquarePlus className="w-[22px] h-[22px] md:hidden" />
+          <Edit3 className="hidden md:block w-5 h-5" />
         </motion.button>
+      )}
+
+      {/* Mobile Floating Glass Pill Bottom Nav (Chats / Privacy / Settings / Profile) */}
+      {!isSearching && (
+        <nav
+          aria-label="Primary navigation"
+          className="md:hidden absolute bottom-3 left-3 right-3 z-20 h-[62px] rounded-[28px] bg-[var(--tg-sidebar)]/94 dark:bg-[#17212B]/94 backdrop-blur-xl border border-[var(--tg-border)] shadow-[0_10px_32px_rgba(0,0,0,0.42)] flex items-center justify-around px-1.5"
+        >
+          <button
+            type="button"
+            onClick={() => setFolderTab('all')}
+            className={`relative flex-1 h-[48px] rounded-[22px] flex flex-col items-center justify-center gap-0.5 transition active:scale-95 cursor-pointer ${
+              folderTab === 'all'
+                ? 'bg-[var(--tg-accent)]/16 text-[var(--tg-accent)]'
+                : 'text-[var(--tg-muted)]'
+            }`}
+          >
+            <div className="relative">
+              <MessageCircle className="w-[21px] h-[21px]" />
+              {totalUnread > 0 && (
+                <span className="absolute -top-1.5 -right-2.5 px-1.5 min-w-[17px] h-[17px] rounded-full bg-[var(--tg-accent)] text-white text-[10px] font-bold flex items-center justify-center tabular-nums shadow-sm">
+                  {totalUnread > 99 ? '99+' : totalUnread}
+                </span>
+              )}
+            </div>
+            <span className="text-[11px] font-semibold leading-none">Chats</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onOpenPrivacy()}
+            className="flex-1 h-[48px] rounded-[22px] flex flex-col items-center justify-center gap-0.5 text-[var(--tg-muted)] active:scale-95 active:bg-[var(--tg-surface)] transition cursor-pointer"
+          >
+            <ShieldCheck className="w-[21px] h-[21px]" />
+            <span className="text-[11px] font-medium leading-none">Privacy</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setDrawerOpen(true)}
+            className="flex-1 h-[48px] rounded-[22px] flex flex-col items-center justify-center gap-0.5 text-[var(--tg-muted)] active:scale-95 active:bg-[var(--tg-surface)] transition cursor-pointer"
+          >
+            <Settings className="w-[21px] h-[21px]" />
+            <span className="text-[11px] font-medium leading-none">Settings</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onOpenProfile()}
+            className="flex-1 h-[48px] rounded-[22px] flex flex-col items-center justify-center gap-0.5 text-[var(--tg-muted)] active:scale-95 active:bg-[var(--tg-surface)] transition cursor-pointer"
+          >
+            <div className="w-[22px] h-[22px] rounded-full overflow-hidden ring-1 ring-[var(--tg-border)] flex items-center justify-center bg-[var(--tg-accent)]/20 text-[var(--tg-accent)] text-[10px] font-bold">
+              {user?.avatarUrl ? (
+                <img
+                  src={user.avatarUrl}
+                  alt={user.displayName}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <span>
+                  {(user?.displayName || user?.username || 'O').slice(0, 1).toUpperCase()}
+                </span>
+              )}
+            </div>
+            <span className="text-[11px] font-medium leading-none">Profile</span>
+          </button>
+        </nav>
       )}
 
       {/* Desktop Right-Click Chat Row Context Menu */}
