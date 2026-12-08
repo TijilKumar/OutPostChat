@@ -697,6 +697,7 @@ describe('API Hardening, Zero-IDOR, Immutable Username & Blaze 404 Guard', () =>
       botFeed.getResult().jsonBody as { announcements: Array<{ text: string }> }
     ).announcements;
     expect(announcements.some((a) => a.text === 'Security update v2.0 deployed!')).toBe(true);
+    expect(getSandboxDb().system_settings.broadcast_banner).toBe('');
   });
 
   it('enforces mandatory SRP-6a login challenges, blocks replay/tampering, and atomically consumes one-time prekeys', async () => {

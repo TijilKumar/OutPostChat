@@ -227,7 +227,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         created_by: auth.user.id,
         expires_at: expiresAt,
       });
-      await sb.from('system_settings').update({ broadcast_banner: body.text.slice(0, 280), updated_by: auth.user.id, updated_at: now }).eq('id', 1);
       const { data: userRows } = await sb.from('users').select('id').eq('is_banned', false);
       for (const u of userRows ?? []) {
         void sendPrivacySafePush(u.id, {
@@ -336,9 +335,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       expires_at: new Date(Date.now() + MAX_RETENTION_MS).toISOString(),
       created_at: now,
     });
-    db.system_settings.broadcast_banner = body.text.slice(0, 280);
-    db.system_settings.updated_by = auth.user.id;
-    db.system_settings.updated_at = now;
     for (const u of db.users.filter((x) => !x.is_banned)) {
       void sendPrivacySafePush(u.id, {
         type: 'message',
