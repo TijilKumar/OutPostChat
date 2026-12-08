@@ -352,7 +352,7 @@ async function decryptForConversationUnlocked(params: {
     return {
       payload: {
         kind: 'text',
-        text: '🔒 Sent from another device session (Forward Secrecy)',
+        text: '🔒 Sent from another session',
         sentAt: new Date(record.createdAt).getTime(),
       },
       signatureValid,
@@ -421,7 +421,7 @@ async function decryptForConversationUnlocked(params: {
       return {
         payload: {
           kind: 'text',
-          text: '🔒 Encrypted for an earlier device session (Forward Secrecy)',
+          text: '🔒 Encrypted on another session',
           sentAt: msgTs || Date.now(),
         },
         signatureValid,
@@ -436,7 +436,7 @@ async function decryptForConversationUnlocked(params: {
       return {
         payload: {
           kind: 'text',
-          text: '🔒 Encrypted for another device session (Forward Secrecy)',
+          text: '🔒 Encrypted on another session',
           sentAt: msgTs || Date.now(),
         },
         signatureValid,
@@ -469,7 +469,7 @@ async function decryptForConversationUnlocked(params: {
           return {
             payload: {
               kind: 'text',
-              text: '🔒 Encrypted for another device session (Forward Secrecy)',
+              text: '🔒 Encrypted on another session',
               sentAt: msgTs || Date.now(),
             },
             signatureValid,

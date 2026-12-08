@@ -102,7 +102,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const peerKeyChange = useAppStore((s) => (peerId ? s.keyChangesByPeerId[peerId] : undefined));
   const verifiedPinsVersion = useAppStore((s) => s.verifiedPinsVersion);
   const wallpaper = useAppStore((s) => s.wallpaper);
-  const theme = useAppStore((s) => s.theme);
   const privacy = useAppStore((s) => s.privacy);
   const appendOrUpdateMessage = useAppStore((s) => s.appendOrUpdateMessage);
   const removeMessage = useAppStore((s) => s.removeMessage);
@@ -1018,14 +1017,14 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         )}
 
         {/* =================================================================== */}
-        {/* CHAT TOP BAR: Distinct Desktop Clean Surface vs Mobile Blue Header  */}
+        {/* CHAT TOP BAR: Clean Unified Header (No clipping, crisp contrast)    */}
         {/* =================================================================== */}
-        <header className="relative z-20 h-[56px] px-2.5 md:px-4 bg-[#517DA2] text-white md:bg-[var(--tg-header-desktop)] md:text-[var(--tg-text)] dark:bg-[#17212B] dark:text-[#F5F5F5] border-b border-black/10 md:border-[var(--tg-border)] flex items-center justify-between gap-2 shrink-0 pt-safe">
+        <header className="relative z-20 min-h-[56px] px-2.5 md:px-4 py-1.5 bg-[var(--tg-header-desktop)] text-[var(--tg-text)] border-b border-[var(--tg-border)] flex items-center justify-between gap-2 shrink-0 pt-safe">
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={onBackMobile}
-              className="md:hidden p-2 -ml-1 rounded-full active:bg-white/15 cursor-pointer shrink-0"
+              className="md:hidden p-2 -ml-1 rounded-full active:bg-[var(--tg-surface)] text-[var(--tg-text)] cursor-pointer shrink-0"
               aria-label="Back to chats"
             >
               <ArrowLeft className="w-5 h-5" />
@@ -1042,20 +1041,15 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 avatarUrl={conversation.peer.avatarUrl}
                 size="sm"
                 online={conversation.isBot ? false : isPeerOnline}
-                ringClass="ring-[#517DA2] md:ring-[var(--tg-header-desktop)] dark:ring-[#17212B]"
+                ringClass="ring-[var(--tg-header-desktop)]"
               />
 
-              <div className="min-w-0">
+              <div className="min-w-0 py-0.5">
                 <div className="flex items-center gap-1.5">
-                  <span className="text-[15.5px] font-semibold truncate leading-tight">
+                  <span className="text-[15.5px] font-semibold truncate leading-snug">
                     {conversation.peer.displayName}
                   </span>
-                  <span className="md:hidden inline-flex">
-                    <VerifiedBadge user={conversation.peer} inverted={theme === 'light'} />
-                  </span>
-                  <span className="hidden md:inline-flex">
-                    <VerifiedBadge user={conversation.peer} />
-                  </span>
+                  <VerifiedBadge user={conversation.peer} />
                   {!conversation.isBot && (
                     <span
                       onClick={(e) => {
@@ -1071,8 +1065,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                         peerKeyChange
                           ? 'text-rose-400'
                           : isKeyVerifiedOutOfBand
-                          ? 'text-emerald-200 md:text-emerald-500 dark:text-emerald-400'
-                          : 'text-amber-200 md:text-amber-500 dark:text-amber-300'
+                          ? 'text-emerald-500 dark:text-emerald-400'
+                          : 'text-amber-500 dark:text-amber-300'
                       } hover:opacity-80 cursor-pointer shrink-0`}
                     >
                       {isKeyVerifiedOutOfBand ? (
@@ -1083,11 +1077,10 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                     </span>
                   )}
                 </div>
-                <div className="text-[12px] text-white/80 md:text-[var(--tg-muted)] truncate leading-tight">
-                  <span className="md:hidden">{statusNode(true)}</span>
-                  <span className="hidden md:inline">{statusNode(false)}</span>
+                <div className="text-[12px] text-[var(--tg-muted)] truncate leading-snug">
+                  {statusNode(false)}
                   {conversation.disappearingSeconds > 0 && !conversation.isBot && (
-                    <span className="ml-2 text-amber-200 md:text-amber-500 dark:text-amber-300 inline-flex items-center gap-0.5">
+                    <span className="ml-2 text-amber-500 dark:text-amber-300 inline-flex items-center gap-0.5">
                       <Clock className="w-2.5 h-2.5" />
                       {conversation.disappearingSeconds >= 3600
                         ? `${conversation.disappearingSeconds / 3600}h`
@@ -1099,13 +1092,13 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             </button>
           </div>
 
-          <div className="flex items-center gap-0.5 relative shrink-0 md:text-[var(--tg-muted)]">
+          <div className="flex items-center gap-0.5 relative shrink-0 text-[var(--tg-muted)]">
             {!conversation.isBot && (
               <button
                 type="button"
                 onClick={() => onStartCall(conversation.id, conversation.peer)}
                 title="Voice Call"
-                className="p-2.5 rounded-full hover:bg-black/5 dark:hover:bg-[var(--tg-surface)] active:bg-white/15 md:hover:text-[var(--tg-text)] transition cursor-pointer"
+                className="p-2.5 rounded-full hover:bg-[var(--tg-surface)] active:bg-[var(--tg-surface)] hover:text-[var(--tg-text)] transition cursor-pointer"
               >
                 <Phone className="w-[18px] h-[18px]" />
               </button>
@@ -1117,7 +1110,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               title="Search in chat"
               className={`${
                 conversation.isBot ? 'inline-flex' : 'hidden sm:inline-flex'
-              } p-2.5 rounded-full hover:bg-black/5 dark:hover:bg-[var(--tg-surface)] md:hover:text-[var(--tg-text)] transition cursor-pointer`}
+              } p-2.5 rounded-full hover:bg-[var(--tg-surface)] hover:text-[var(--tg-text)] transition cursor-pointer`}
             >
               <Search className="w-[18px] h-[18px]" />
             </button>
@@ -1126,7 +1119,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               type="button"
               onClick={() => setDesktopInfoOpen((v) => !v)}
               title="Toggle User Info Panel"
-              className={`hidden lg:inline-flex p-2.5 rounded-full hover:bg-black/5 dark:hover:bg-[var(--tg-surface)] transition cursor-pointer ${
+              className={`hidden lg:inline-flex p-2.5 rounded-full hover:bg-[var(--tg-surface)] transition cursor-pointer ${
                 desktopInfoOpen ? 'text-[var(--tg-accent)] bg-[var(--tg-accent)]/10' : 'hover:text-[var(--tg-text)]'
               }`}
             >
@@ -1138,7 +1131,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 type="button"
                 onClick={() => setOptionsOpen((v) => !v)}
                 title="Chat options"
-                className="p-2.5 rounded-full hover:bg-black/5 dark:hover:bg-[var(--tg-surface)] active:bg-white/15 md:hover:text-[var(--tg-text)] transition cursor-pointer"
+                className="p-2.5 rounded-full hover:bg-[var(--tg-surface)] active:bg-[var(--tg-surface)] hover:text-[var(--tg-text)] transition cursor-pointer"
               >
                 <MoreVertical className="w-[18px] h-[18px]" />
               </button>
@@ -1362,8 +1355,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               return (
                 <React.Fragment key={msg.id}>
                   {showDatePill && (
-                    <div className="sticky top-2 z-10 flex justify-center my-2.5 pointer-events-none">
-                      <span className="px-3 py-0.5 rounded-full bg-black/40 dark:bg-black/55 text-white text-[11.5px] font-medium shadow-sm">
+                    <div className="flex justify-center my-3 pointer-events-none">
+                      <span className="px-3 py-0.5 rounded-full bg-black/45 dark:bg-black/55 text-white text-[11.5px] font-medium shadow-sm">
                         {curDate}
                       </span>
                     </div>
@@ -1481,9 +1474,9 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         )}
 
         {/* =================================================================== */}
-        {/* COMPOSER BAR: Desktop Floating Tail Pill vs Mobile Docked Bar       */}
+        {/* COMPOSER BAR: Sleek Rounded Pill on Mobile + Floating Tail Desktop  */}
         {/* =================================================================== */}
-        <footer className="relative z-20 px-2 sm:px-3 md:px-4 py-1.5 md:pt-0.5 md:pb-3.5 pb-safe bg-[var(--tg-sidebar)] border-t border-[var(--tg-border)] md:bg-transparent md:border-t-0 shrink-0">
+        <footer className="relative z-20 px-2.5 sm:px-3 md:px-4 py-2 md:pt-0.5 md:pb-3.5 pb-safe bg-[var(--tg-sidebar)] border-t border-[var(--tg-border)] md:bg-transparent md:border-t-0 shrink-0">
           {conversation.isBot ? (
             <div className="max-w-md mx-auto py-2 md:py-2.5 md:px-5 md:rounded-full md:bg-[var(--tg-sidebar)] md:border md:border-[var(--tg-border)] md:shadow-lg text-center text-xs font-medium text-[var(--tg-muted)] flex items-center justify-center gap-1.5">
               <BadgeCheck className="w-4 h-4 text-[#4EA4F6]" />
@@ -1618,8 +1611,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   onSubmit={handleSendText}
                   className="flex-1 min-w-0 flex items-end gap-2"
                 >
-                  {/* Input Pill (Flat on Mobile, Floating Bubble with Tail on Desktop) */}
-                  <div className="relative flex-1 min-w-0 flex items-center gap-1 md:bg-[var(--tg-sidebar)] md:rounded-[22px] md:rounded-br-[4px] md:px-2 md:py-1 md:shadow-[0_2px_10px_rgba(0,0,0,0.16)]">
+                  {/* Input Pill (Rounded Surface Pill on Mobile, Floating Tail on Desktop) */}
+                  <div className="relative flex-1 min-w-0 flex items-center gap-1 bg-[var(--tg-surface)]/85 border border-[var(--tg-border)] rounded-[24px] px-1.5 py-0.5 md:border-0 md:bg-[var(--tg-sidebar)] md:rounded-[22px] md:rounded-br-[4px] md:px-2 md:py-1 md:shadow-[0_2px_10px_rgba(0,0,0,0.16)]">
                     {/* Desktop Composer Tail */}
                     <svg
                       viewBox="0 0 11 20"

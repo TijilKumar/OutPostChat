@@ -901,10 +901,21 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
 
               {/* Text Message with Telegram Inline Timestamp */}
               {payload.text && (
-                <div className="text-[14.5px] leading-[1.38] whitespace-pre-wrap break-words">
-                  {renderSafeText(payload.text, { isOwn, onMentionClick })}
+                <div className="text-[14.5px] leading-[1.38] whitespace-pre-wrap break-words after:content-[''] after:block after:clear-both">
+                  {payload.text.startsWith('🔒 ') ? (
+                    <span className="inline-flex items-center gap-1.5 italic text-[13px] opacity-80">
+                      <Lock className="w-3.5 h-3.5 shrink-0 opacity-85" />
+                      <span>
+                        {payload.text
+                          .replace(/^🔒\s*/, '')
+                          .replace(/\s*\(Forward Secrecy\)$/i, '')}
+                      </span>
+                    </span>
+                  ) : (
+                    renderSafeText(payload.text, { isOwn, onMentionClick })
+                  )}
                   {isPureText && (
-                    <span className="float-right ml-2.5 mt-1.5">{metaBadge}</span>
+                    <span className="float-right ml-2.5 mt-1">{metaBadge}</span>
                   )}
                 </div>
               )}
