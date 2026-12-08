@@ -60,6 +60,9 @@ export function App() {
   const setAuthUser = useAppStore((s) => s.setAuthUser);
   const setAuthChecked = useAppStore((s) => s.setAuthChecked);
   const setConversations = useAppStore((s) => s.setConversations);
+  const setConversationsLoading = useAppStore((s) => s.setConversationsLoading);
+  const setConversationsError = useAppStore((s) => s.setConversationsError);
+  const upsertConversation = useAppStore((s) => s.upsertConversation);
   const setActiveConversationId = useAppStore((s) => s.setActiveConversationId);
   const setMessages = useAppStore((s) => s.setMessages);
   const setConvLoadingMessages = useAppStore((s) => s.setConvLoadingMessages);
@@ -184,8 +187,19 @@ export function App() {
         });
       }
 
-      const convKey = await ensureConversationKey(conv.id, conv.peer);
-      if (!convKey) return records;
+      let convKey: CryptoKey | null = null;
+      try {
+        convKey = await ensureConversationKey(conv.id, conv.peer);
+      } catch {
+        convKey = null;
+      }
+      if (!convKey) {
+        return records.map((r) => ({
+          ...r,
+          signatureValid: false,
+          decryptionError: 'Unable to derive conversation encryption key',
+        }));
+      }
 
       const orderedResults = await decryptBatchForConversation({
         user,
@@ -223,9 +237,24 @@ export function App() {
 
   // Load conversations + Official OutPostChat Bot announcements once keys are unlocked
   const seenBotAnnouncementIdsRef = useRef<Set<string>>(new Set());
+  const retryTimerRef = useRef<number | null>(null);
+  const retryAttemptRef = useRef(0);
+
   const refreshConversations = useCallback(async () => {
     if (!user || !privateKeys) return;
+    if (retryTimerRef.current) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+
+    const storeBefore = useAppStore.getState();
+    if (!storeBefore.conversationsLoaded) {
+      setConversationsLoading(true);
+    }
+    setConversationsError(null);
+
     void ensureLocalPrekeysPublished(user.id, privateKeys.signingPrivateKey);
+
     try {
       const [convRes, botRes] = await Promise.all([
         apiFetch<{ conversations: ConversationSummary[] }>('/api/conversations'),
@@ -239,34 +268,7 @@ export function App() {
         }>('/api/bot/announcements').catch(() => ({ announcements: [] })),
       ]);
 
-      const hydrated = await Promise.all(
-        convRes.conversations.map(async (c) => {
-          const pinRes = await verifyOrPinPeerKey(user.id, c.peer);
-          if (pinRes.status === 'changed') {
-            useAppStore.getState().setPeerKeyChange(c.peer.id, {
-              previousFingerprint: pinRes.previousFingerprint,
-              newFingerprint: pinRes.newFingerprint,
-              detectedAt: Date.now(),
-            });
-          } else if (pinRes.status === 'ok') {
-            useAppStore.getState().setPeerKeyChange(c.peer.id, null);
-          }
-
-          if (!c.lastMessage) return c;
-          const [decLast] = await decryptRecordsForConv(c, [c.lastMessage]);
-          if (
-            decLast.senderId !== user.id &&
-            decLast.status !== 'read' &&
-            !seenNotifiedMsgIdsRef.current.has(decLast.id)
-          ) {
-            seenNotifiedMsgIdsRef.current.add(decLast.id);
-            if (useAppStore.getState().privacy.notificationsEnabled) {
-              showPrivacySafeNotification(c.peer.displayName);
-            }
-          }
-          return { ...c, lastMessage: decLast };
-        })
-      );
+      retryAttemptRef.current = 0;
 
       // Build Official OutPostChat Bot conversation with /logo.png PFP
       const botMsgs: ChatMessage[] = botRes.announcements.map((a) => ({
@@ -331,7 +333,49 @@ export function App() {
         },
       };
 
-      setConversations([botConv, ...hydrated]);
+      const rawConvs = Array.isArray(convRes.conversations) ? convRes.conversations : [];
+      // Render conversation list IMMEDIATELY so UI never appears stuck while decrypting previews
+      setConversations([botConv, ...rawConvs]);
+
+      const hydrated = await Promise.all(
+        rawConvs.map(async (c) => {
+          try {
+            if (!c.isGroup && !c.isBot && c.peer.identityPublicKey) {
+              const pinRes = await verifyOrPinPeerKey(user.id, c.peer);
+              if (pinRes.status === 'changed') {
+                useAppStore.getState().setPeerKeyChange(c.peer.id, {
+                  previousFingerprint: pinRes.previousFingerprint,
+                  newFingerprint: pinRes.newFingerprint,
+                  detectedAt: Date.now(),
+                });
+              } else if (pinRes.status === 'ok') {
+                useAppStore.getState().setPeerKeyChange(c.peer.id, null);
+              }
+            }
+
+            if (!c.lastMessage) return c;
+            const [decLast] = await decryptRecordsForConv(c, [c.lastMessage]);
+            if (
+              decLast &&
+              decLast.senderId !== user.id &&
+              decLast.status !== 'read' &&
+              !seenNotifiedMsgIdsRef.current.has(decLast.id)
+            ) {
+              seenNotifiedMsgIdsRef.current.add(decLast.id);
+              if (useAppStore.getState().privacy.notificationsEnabled) {
+                showPrivacySafeNotification(c.peer.displayName);
+              }
+            }
+            return { ...c, lastMessage: decLast ?? c.lastMessage };
+          } catch {
+            return c;
+          }
+        })
+      );
+
+      for (const hc of hydrated) {
+        upsertConversation(hc);
+      }
 
       // Silently prefetch messages for top 3 recent chats so opening them is instant
       const topToPrefetch = hydrated
@@ -350,25 +394,56 @@ export function App() {
               );
               const decrypted = await decryptRecordsForConv(conv, res.messages);
               setMessages(conv.id, decrypted);
-              void prefetchRatchetSession({
-                userId: user.id,
-                identityPrivateKey: privateKeys.identityPrivateKey,
-                convId: conv.id,
-                peerId: conv.peer.id,
-              });
+              if (!conv.isGroup) {
+                void prefetchRatchetSession({
+                  userId: user.id,
+                  identityPrivateKey: privateKeys.identityPrivateKey,
+                  convId: conv.id,
+                  peerId: conv.peer.id,
+                });
+              }
             } catch {
               // Ignore prefetch errors
             }
           }
         })();
       }
-    } catch {
-      // Ignore transient errors
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load chats';
+      setConversationsLoading(false);
+      setConversationsError(msg);
+      const delayMs = Math.min(15_000, 2000 * Math.pow(2, retryAttemptRef.current));
+      retryAttemptRef.current += 1;
+      retryTimerRef.current = window.setTimeout(() => {
+        void refreshConversations();
+      }, delayMs);
     }
-  }, [user, privateKeys, decryptRecordsForConv, setConversations, setMessages]);
+  }, [
+    user,
+    privateKeys,
+    decryptRecordsForConv,
+    setConversations,
+    setConversationsLoading,
+    setConversationsError,
+    upsertConversation,
+    setMessages,
+  ]);
 
   useEffect(() => {
     void refreshConversations();
+    const onReconnect = () => {
+      if (!useAppStore.getState().conversationsLoaded || useAppStore.getState().conversationsError) {
+        void refreshConversations();
+      }
+    };
+    window.addEventListener('online', onReconnect);
+    return () => {
+      window.removeEventListener('online', onReconnect);
+      if (retryTimerRef.current) {
+        window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+    };
   }, [refreshConversations]);
 
   // Load messages for selected conversation
@@ -531,6 +606,7 @@ export function App() {
               onOpenPrivacy={() => setPrivacyOpen(true)}
               onSelectConversation={handleSelectConversation}
               onStartDirectCall={startVoiceCall}
+              onRefreshConversations={() => void refreshConversations()}
             />
           </div>
 
@@ -565,6 +641,7 @@ export function App() {
               onOpenPrivacy={() => setPrivacyOpen(true)}
               onSelectConversation={handleSelectConversation}
               onStartDirectCall={startVoiceCall}
+              onRefreshConversations={() => void refreshConversations()}
             />
           </div>
 

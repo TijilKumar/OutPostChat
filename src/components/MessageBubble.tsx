@@ -208,6 +208,7 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
   const bubbleRef = useRef<HTMLDivElement | null>(null);
   const menuPortalRef = useRef<HTMLDivElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const objectUrlRef = useRef<string | null>(null);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
   const openedByLongPressAtRef = useRef<number>(0);
@@ -239,11 +240,35 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
 
   const payload = message.decrypted;
   const mediaMeta = payload?.media;
+  const storagePath = mediaMeta?.storagePath;
+
+  // Revoke any active object URL + stop audio ONLY on unmount
+  useEffect(() => {
+    return () => {
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current.src = '';
+        audioRef.current = null;
+      }
+      if (objectUrlRef.current) {
+        URL.revokeObjectURL(objectUrlRef.current);
+        objectUrlRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
-    if (!mediaMeta || mediaUrl) return;
+    if (!mediaMeta || !storagePath) return;
+    if (
+      payload?.kind !== 'image' &&
+      payload?.kind !== 'video' &&
+      payload?.kind !== 'voice'
+    ) {
+      return;
+    }
+    if (objectUrlRef.current) return;
+
     let cancelled = false;
-    let objectUrl: string | null = null;
 
     const loadMedia = async () => {
       setMediaLoading(true);
@@ -252,7 +277,7 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
           '/api/media/download-url',
           {
             method: 'POST',
-            body: JSON.stringify({ storagePath: mediaMeta.storagePath }),
+            body: JSON.stringify({ storagePath }),
           }
         );
         const resp = await fetch(signedUrl, { credentials: 'same-origin' });
@@ -263,14 +288,23 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
           mediaMeta.fileKeyBase64,
           mediaMeta.fileIvBase64
         );
+        const fallbackMime =
+          payload.kind === 'voice'
+            ? 'audio/webm'
+            : payload.kind === 'image'
+            ? 'image/webp'
+            : payload.kind === 'video'
+            ? 'video/mp4'
+            : 'application/octet-stream';
         const blob = new Blob([new Uint8Array(plainArr)], {
-          type: mediaMeta.mimeType || 'application/octet-stream',
+          type: mediaMeta.mimeType || fallbackMime,
         });
-        objectUrl = URL.createObjectURL(blob);
+        const newUrl = URL.createObjectURL(blob);
         if (!cancelled) {
-          setMediaUrl(objectUrl);
+          objectUrlRef.current = newUrl;
+          setMediaUrl(newUrl);
         } else {
-          URL.revokeObjectURL(objectUrl);
+          URL.revokeObjectURL(newUrl);
         }
       } catch {
         // Leave media unloaded on error
@@ -279,19 +313,12 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
       }
     };
 
-    if (
-      payload?.kind === 'image' ||
-      payload?.kind === 'video' ||
-      payload?.kind === 'voice'
-    ) {
-      void loadMedia();
-    }
+    void loadMedia();
 
     return () => {
       cancelled = true;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [mediaMeta, payload?.kind, mediaUrl]);
+  }, [storagePath, payload?.kind]);
 
   const handleDownloadFile = async () => {
     if (!mediaMeta) return;
@@ -317,6 +344,7 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
           type: mediaMeta.mimeType || 'application/octet-stream',
         });
         url = URL.createObjectURL(blob);
+        objectUrlRef.current = url;
         setMediaUrl(url);
       }
       const a = document.createElement('a');
@@ -328,10 +356,15 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
     }
   };
 
-  const toggleVoicePlay = () => {
+  const toggleVoicePlay = async () => {
     if (!mediaUrl) return;
-    if (!audioRef.current) {
+    if (!audioRef.current || audioRef.current.src !== mediaUrl) {
+      if (audioRef.current) {
+        audioRef.current.pause();
+      }
       const audio = new Audio(mediaUrl);
+      audio.preload = 'auto';
+      audio.volume = 1;
       audio.playbackRate = playbackRate;
       audio.ontimeupdate = () => {
         setAudioCurrentSec(audio.currentTime);
@@ -344,6 +377,10 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
         setAudioProgress(0);
         setAudioCurrentSec(0);
       };
+      audio.onerror = () => {
+        setAudioPlaying(false);
+        pushToast('Unable to play this voice message in browser', 'danger');
+      };
       audioRef.current = audio;
     }
     if (audioPlaying) {
@@ -351,8 +388,14 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
       setAudioPlaying(false);
     } else {
       audioRef.current.playbackRate = playbackRate;
-      void audioRef.current.play();
-      setAudioPlaying(true);
+      audioRef.current.volume = 1;
+      try {
+        await audioRef.current.play();
+        setAudioPlaying(true);
+      } catch {
+        setAudioPlaying(false);
+        pushToast('Audio playback failed — tap again or check device sound', 'danger');
+      }
     }
   };
 

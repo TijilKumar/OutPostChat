@@ -575,12 +575,22 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     if (!conversation || !user) return;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mr = new MediaRecorder(stream);
+      const preferredTypes = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/mp4',
+        'audio/ogg;codecs=opus',
+      ];
+      const chosenMime =
+        typeof MediaRecorder.isTypeSupported === 'function'
+          ? preferredTypes.find((t) => MediaRecorder.isTypeSupported(t)) ?? ''
+          : '';
+      const mr = chosenMime ? new MediaRecorder(stream, { mimeType: chosenMime }) : new MediaRecorder(stream);
       recChunksRef.current = [];
       mr.ondataavailable = (ev) => {
         if (ev.data.size > 0) recChunksRef.current.push(ev.data);
       };
-      mr.start();
+      mr.start(250);
       mediaRecRef.current = mr;
       setRecording(true);
       setRecSec(0);
@@ -612,13 +622,23 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       setRecording(false);
       setRecSec(0);
       if (!cancel && recChunksRef.current.length > 0) {
-        const blob = new Blob(recChunksRef.current, { type: mr.mimeType || 'audio/webm' });
-        await uploadAndSendFile(blob, 'voice', `voice-${Date.now()}.webm`, blob.type, {
+        const rawMime = mr.mimeType || 'audio/webm';
+        const baseMime = rawMime.split(';')[0].trim() || 'audio/webm';
+        const ext = baseMime === 'audio/mp4' ? 'm4a' : baseMime === 'audio/ogg' ? 'ogg' : 'webm';
+        const blob = new Blob(recChunksRef.current, { type: rawMime });
+        await uploadAndSendFile(blob, 'voice', `voice-${Date.now()}.${ext}`, baseMime, {
           durationSec: Math.max(1, duration),
         });
       }
     };
-    mr.stop();
+    if (mr.state === 'recording') {
+      try {
+        mr.requestData();
+      } catch {
+        // Ignore if unsupported
+      }
+      mr.stop();
+    }
   };
 
   const handleDelete = async (msg: ChatMessage, mode: 'me' | 'everyone') => {
@@ -1920,8 +1940,9 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             src={lightbox.url}
             alt={lightbox.title}
             draggable={false}
+            onClick={(e) => e.stopPropagation()}
             onContextMenu={(e) => e.preventDefault()}
-            className="max-h-[85vh] max-w-full rounded-xl shadow-2xl"
+            className="max-h-[85vh] max-w-full object-contain rounded-xl shadow-2xl"
           />
         </div>
       )}

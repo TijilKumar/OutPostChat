@@ -49,6 +49,7 @@ interface SidebarProps {
   onOpenPrivacy: () => void;
   onSelectConversation: (convId: string) => void;
   onStartDirectCall: (convId: string, peer: PublicUser) => void;
+  onRefreshConversations?: () => void;
 }
 
 function previewMeta(conv: ConversationSummary): {
@@ -92,9 +93,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenPrivacy,
   onSelectConversation,
   onStartDirectCall,
+  onRefreshConversations,
 }) => {
   const user = useAppStore((s) => s.user);
   const conversations = useAppStore((s) => s.conversations);
+  const conversationsLoading = useAppStore((s) => s.conversationsLoading);
+  const conversationsLoaded = useAppStore((s) => s.conversationsLoaded);
+  const conversationsError = useAppStore((s) => s.conversationsError);
   const activeConversationId = useAppStore((s) => s.activeConversationId);
   const typingByConv = useAppStore((s) => s.typingByConv);
   const recordingByConv = useAppStore((s) => s.recordingByConv);
@@ -680,18 +685,59 @@ export const Sidebar: React.FC<SidebarProps> = ({
         /* CHAT LIST ROWS (Distinct Desktop rounded steel-blue vs Mobile full) */
         /* =================================================================== */
         <div className="flex-1 overflow-y-auto tg-scroll py-1 pb-28 md:pb-24">
-          {sortedConversations.length === 0 ? (
-            <div className="flex flex-col items-center justify-center text-center px-6 py-20">
-              <img
-                src="/logo.png"
-                alt="OutPostChat"
-                className="w-16 h-16 rounded-2xl opacity-90 mb-4 shadow-lg"
-              />
-              <p className="text-[15px] font-semibold">No chats here yet</p>
-              <p className="text-xs text-[var(--tg-muted)] mt-1 max-w-[230px] leading-relaxed">
-                Search any <span className="text-[var(--tg-accent)] font-medium">@username</span> or tap the pencil button to start an encrypted chat.
-              </p>
+          {conversationsError && sortedConversations.length > 0 && (
+            <div className="mx-3 my-1.5 px-3 py-2 rounded-xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-between gap-2 text-xs text-rose-400">
+              <span className="truncate">{conversationsError}</span>
+              {onRefreshConversations && (
+                <button
+                  type="button"
+                  onClick={onRefreshConversations}
+                  className="px-2.5 py-1 rounded-lg bg-rose-500 text-white font-semibold shrink-0 cursor-pointer"
+                >
+                  Retry
+                </button>
+              )}
             </div>
+          )}
+          {sortedConversations.length === 0 ? (
+            conversationsLoading || (!conversationsLoaded && !conversationsError) ? (
+              <div className="flex flex-col items-center justify-center text-center px-6 py-20">
+                <div className="w-10 h-10 rounded-full border-[3px] border-[var(--tg-accent)]/25 border-t-[var(--tg-accent)] animate-spin mb-4" />
+                <p className="text-[14.5px] font-semibold">Loading encrypted chats...</p>
+                <p className="text-xs text-[var(--tg-muted)] mt-1">
+                  Syncing zero-knowledge conversations
+                </p>
+              </div>
+            ) : conversationsError ? (
+              <div className="flex flex-col items-center justify-center text-center px-6 py-20">
+                <ShieldAlert className="w-10 h-10 text-rose-400 mb-3" />
+                <p className="text-[15px] font-semibold">Could not load chats</p>
+                <p className="text-xs text-[var(--tg-muted)] mt-1 max-w-[240px] leading-relaxed">
+                  {conversationsError}
+                </p>
+                {onRefreshConversations && (
+                  <button
+                    type="button"
+                    onClick={onRefreshConversations}
+                    className="mt-4 px-4 py-2 rounded-xl bg-[var(--tg-accent)] hover:bg-[var(--tg-accent-hover)] text-white text-xs font-semibold cursor-pointer transition"
+                  >
+                    Retry Now
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="flex flex-col items-center justify-center text-center px-6 py-20">
+                <img
+                  src="/logo.png"
+                  alt="OutPostChat"
+                  className="w-16 h-16 rounded-2xl opacity-90 mb-4 shadow-lg"
+                />
+                <p className="text-[15px] font-semibold">No chats here yet</p>
+                <p className="text-xs text-[var(--tg-muted)] mt-1 max-w-[230px] leading-relaxed">
+                  Search any <span className="text-[var(--tg-accent)] font-medium">@username</span> or tap the pencil button to start an encrypted chat.
+                </p>
+              </div>
+            )
           ) : (
             sortedConversations.map((conv) => {
               const isSelected = conv.id === activeConversationId;

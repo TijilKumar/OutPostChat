@@ -24,6 +24,9 @@ interface AppState {
   authChecked: boolean;
 
   conversations: ConversationSummary[];
+  conversationsLoading: boolean;
+  conversationsLoaded: boolean;
+  conversationsError: string | null;
   activeConversationId: string | null;
   messagesByConv: Record<string, ChatMessage[]>;
   loadingMessagesByConv: Record<string, boolean>;
@@ -64,6 +67,8 @@ interface AppState {
   setNeedsKeyUnlock: (val: boolean) => void;
   setAuthChecked: (val: boolean) => void;
   setConversations: (convs: ConversationSummary[]) => void;
+  setConversationsLoading: (val: boolean) => void;
+  setConversationsError: (err: string | null) => void;
   upsertConversation: (conv: ConversationSummary) => void;
   setActiveConversationId: (id: string | null) => void;
   setMessages: (convId: string, msgs: ChatMessage[]) => void;
@@ -119,6 +124,9 @@ export const useAppStore = create<AppState>((set) => ({
   authChecked: false,
 
   conversations: [],
+  conversationsLoading: false,
+  conversationsLoaded: false,
+  conversationsError: null,
   activeConversationId: null,
   messagesByConv: {},
   loadingMessagesByConv: {},
@@ -164,7 +172,15 @@ export const useAppStore = create<AppState>((set) => ({
   setNeedsKeyUnlock: (needsKeyUnlock) => set({ needsKeyUnlock }),
   setAuthChecked: (authChecked) => set({ authChecked }),
 
-  setConversations: (conversations) => set({ conversations }),
+  setConversations: (conversations) =>
+    set({
+      conversations,
+      conversationsLoaded: true,
+      conversationsLoading: false,
+      conversationsError: null,
+    }),
+  setConversationsLoading: (conversationsLoading) => set({ conversationsLoading }),
+  setConversationsError: (conversationsError) => set({ conversationsError }),
 
   upsertConversation: (conv) =>
     set((s) => {
@@ -387,6 +403,9 @@ export const useAppStore = create<AppState>((set) => ({
       privateKeys: null,
       needsKeyUnlock: false,
       conversations: [],
+      conversationsLoading: false,
+      conversationsLoaded: false,
+      conversationsError: null,
       activeConversationId: null,
       messagesByConv: {},
       loadingMessagesByConv: {},
