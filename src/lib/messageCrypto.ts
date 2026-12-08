@@ -223,6 +223,16 @@ async function encryptForConversationUnlocked(params: {
   signature: string;
 }> {
   const { user, privateKeys, conv, convKey, clientMsgId, payload } = params;
+  if (conv.isGroup) {
+    return encryptMessageEnvelope({
+      conversationKey: convKey,
+      signingPrivateKeyBase64: privateKeys.signingPrivateKey,
+      conversationId: conv.id,
+      senderId: user.id,
+      clientMsgId,
+      payload,
+    });
+  }
   const aad = `${conv.id}:${user.id}:${clientMsgId}`;
   const plaintextBytes = new TextEncoder().encode(JSON.stringify(payload));
   const lockKey = `${user.id}:${conv.id}`;
@@ -308,6 +318,21 @@ async function decryptForConversationUnlocked(params: {
   const { user, privateKeys, conv, convKey, record } = params;
 
   const isOwn = record.senderId === user.id;
+  if (conv.isGroup) {
+    const senderMember = conv.members?.find((m) => m.id === record.senderId);
+    const senderSigningPub = isOwn
+      ? user.signingPublicKey
+      : senderMember?.signingPublicKey ?? conv.peer.signingPublicKey;
+    if (!senderSigningPub) {
+      throw new Error('Missing group member signing key');
+    }
+    return decryptMessageEnvelope({
+      conversationKey: convKey,
+      senderSigningPublicKeyBase64: senderSigningPub,
+      record,
+    });
+  }
+
   const senderSigningPub = isOwn ? user.signingPublicKey : conv.peer.signingPublicKey;
   const senderIdPub = isOwn ? user.identityPublicKey : conv.peer.identityPublicKey;
 

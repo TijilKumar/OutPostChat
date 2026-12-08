@@ -97,10 +97,20 @@ export interface ChatMessage extends EncryptedMessageRecord {
   decryptionError?: string;
 }
 
+export interface GroupMemberSummary extends PublicUser {
+  groupRole: 'owner' | 'admin' | 'member';
+}
+
 export interface ConversationSummary {
   id: string;
   peer: PublicUser;
   isBot?: boolean;
+  isGroup?: boolean;
+  groupRole?: 'owner' | 'admin' | 'member';
+  encryptedGroupKey?: string;
+  keySenderId?: string;
+  members?: GroupMemberSummary[];
+  memberCount?: number;
   disappearingSeconds: number;
   lastMessageAt: string;
   lastMessage?: ChatMessage | null;

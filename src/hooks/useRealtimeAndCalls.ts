@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { apiFetch } from '../lib/api';
 import {
+  decryptGroupKeyFromMember,
   decryptSignalingPayload,
   deriveCallFrameKey,
   deriveConversationKey,
@@ -32,7 +33,8 @@ type BroadcastEventPayload =
   | { event: 'typing'; senderId: string; isTyping: boolean }
   | { event: 'recording'; senderId: string; isRecording: boolean }
   | { event: 'pin'; messageId: string | null }
-  | { event: 'timer:update'; disappearingSeconds: number };
+  | { event: 'timer:update'; disappearingSeconds: number }
+  | { event: 'group:update'; name?: string; username?: string; bio?: string; avatarUrl?: string | null };
 
 type CallSignalPayload =
   | {
@@ -322,6 +324,28 @@ export function useRealtimeAndCalls() {
     async (convId: string, peer: PublicUser): Promise<CryptoKey | null> => {
       const store = useAppStore.getState();
       if (!store.privateKeys || !store.user) return null;
+      if (store.conversationKeys[convId]) return store.conversationKeys[convId];
+
+      const convObj = store.conversations.find((c) => c.id === convId);
+      if (convObj?.isGroup) {
+        if (!convObj.encryptedGroupKey) return null;
+        const sender =
+          convObj.keySenderId === store.user.id
+            ? store.user
+            : convObj.members?.find((m) => m.id === convObj.keySenderId);
+        if (!sender) return null;
+        const { rawGroupKeyBase64, cryptoKey } = await decryptGroupKeyFromMember({
+          myIdentityPrivateKeyBase64: store.privateKeys.identityPrivateKey,
+          senderIdentityPublicKeyBase64: sender.identityPublicKey,
+          senderSigningPublicKeyBase64: sender.signingPublicKey,
+          groupId: convId,
+          wrappedEnvelope: convObj.encryptedGroupKey,
+        });
+        store.setRawGroupKey(convId, rawGroupKeyBase64);
+        store.setConversationKey(convId, cryptoKey);
+        return cryptoKey;
+      }
+
       const pinRes = await verifyOrPinPeerKey(store.user.id, peer);
       if (pinRes.status === 'changed') {
         store.setPeerKeyChange(peer.id, {
@@ -330,7 +354,6 @@ export function useRealtimeAndCalls() {
           detectedAt: Date.now(),
         });
       }
-      if (store.conversationKeys[convId]) return store.conversationKeys[convId];
       const key = await deriveConversationKey(
         store.privateKeys.identityPrivateKey,
         peer.identityPublicKey,
@@ -654,6 +677,20 @@ export function useRealtimeAndCalls() {
         return;
       }
 
+      if (payload.event === 'group:update' && conv.isGroup) {
+        store.upsertConversation({
+          ...conv,
+          peer: {
+            ...conv.peer,
+            ...(payload.name !== undefined ? { displayName: payload.name } : {}),
+            ...(payload.username !== undefined ? { username: payload.username } : {}),
+            ...(payload.bio !== undefined ? { bio: payload.bio } : {}),
+            ...(payload.avatarUrl !== undefined ? { avatarUrl: payload.avatarUrl } : {}),
+          },
+        });
+        return;
+      }
+
       if (payload.event === 'msg:delete_everyone') {
         store.removeMessage(convId, payload.messageId);
         return;
@@ -715,9 +752,12 @@ export function useRealtimeAndCalls() {
 
       if (payload.event === 'msg:new') {
         const record = payload.record;
+        const isGroupSender = Boolean(
+          conv.isGroup && conv.members?.some((m) => m.id === record.senderId)
+        );
         if (
           record.conversationId !== convId ||
-          (record.senderId !== store.user.id && record.senderId !== conv.peer.id)
+          (record.senderId !== store.user.id && record.senderId !== conv.peer.id && !isGroupSender)
         ) {
           return;
         }

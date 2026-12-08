@@ -162,6 +162,44 @@ export interface SandboxDb {
     public_key: string;
     created_at: string;
   }>;
+  groups: Array<{
+    id: string;
+    username: string;
+    name: string;
+    bio: string;
+    avatar_url: string | null;
+    owner_id: string;
+    disappearing_seconds: number;
+    last_message_at: string;
+    created_at: string;
+  }>;
+  group_members: Array<{
+    id: string;
+    group_id: string;
+    user_id: string;
+    role: 'owner' | 'admin' | 'member';
+    encrypted_group_key: string;
+    key_sender_id: string;
+    joined_at: string;
+  }>;
+  group_messages: Array<{
+    id: string;
+    group_id: string;
+    sender_id: string;
+    client_msg_id: string;
+    ciphertext: string;
+    iv: string;
+    aad: string;
+    signature: string;
+    media_storage_path: string | null;
+    media_size_bytes: number;
+    is_edited: boolean;
+    edited_at: string | null;
+    reactions: Record<string, string>;
+    deleted_for_users: string[];
+    expires_at: string | null;
+    created_at: string;
+  }>;
   blobs: Map<string, Uint8Array>;
 }
 
@@ -192,6 +230,9 @@ export function getSandboxDb(): SandboxDb {
       push_subscriptions: [],
       bot_announcements: [],
       user_prekeys: [],
+      groups: [],
+      group_members: [],
+      group_messages: [],
       blobs: new Map(),
     };
   }

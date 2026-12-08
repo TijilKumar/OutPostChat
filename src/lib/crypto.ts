@@ -762,3 +762,118 @@ export async function deriveCallFrameKey(
     ['encrypt', 'decrypt']
   );
 }
+
+/**
+ * Generates a fresh 256-bit AES-GCM group key encoded as Base64.
+ */
+export function generateRawGroupKey(): string {
+  return toBase64(randomBytes(32));
+}
+
+export async function importGroupAesKey(rawKeyBase64: string): Promise<CryptoKey> {
+  return crypto.subtle.importKey(
+    'raw',
+    toArrayBuffer(fromBase64(rawKeyBase64)),
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+}
+
+/**
+ * Wraps a 256-bit group AES key specifically for one recipient member via
+ * ephemeral+static X25519 key agreement and Ed25519 sender authentication.
+ */
+export async function encryptGroupKeyForMember(params: {
+  myIdentityPrivateKeyBase64: string;
+  mySigningPrivateKeyBase64: string;
+  memberIdentityPublicKeyBase64: string;
+  groupId: string;
+  rawGroupKeyBase64: string;
+}): Promise<string> {
+  const {
+    myIdentityPrivateKeyBase64,
+    mySigningPrivateKeyBase64,
+    memberIdentityPublicKeyBase64,
+    groupId,
+    rawGroupKeyBase64,
+  } = params;
+
+  const aad = `groupkey:${groupId}`;
+  const myPriv = fromBase64(myIdentityPrivateKeyBase64);
+  const memberPub = fromBase64(memberIdentityPublicKeyBase64);
+  const ephPriv = x25519.utils.randomPrivateKey();
+  const ephPub = x25519.getPublicKey(ephPriv);
+
+  const sStatic = x25519.getSharedSecret(myPriv, memberPub);
+  const sEph = x25519.getSharedSecret(ephPriv, memberPub);
+  myPriv.fill(0);
+  ephPriv.fill(0);
+
+  const wrapKey = await deriveV2WrapKey(sStatic, sEph, aad, 'OutPostChat-GroupKey-v1');
+  sStatic.fill(0);
+  sEph.fill(0);
+
+  const wrapped = await wrapRawAesKey(wrapKey, fromBase64(rawGroupKeyBase64), aad);
+  const ephPubB64 = toBase64(ephPub);
+  const sig = ed25519.sign(
+    utf8Bytes(`${aad}|${ephPubB64}|${wrapped}`),
+    fromBase64(mySigningPrivateKeyBase64)
+  );
+  return `v1gk:${ephPubB64}:${wrapped}:${toBase64(sig)}`;
+}
+
+/**
+ * Unwraps and verifies a member's encrypted group AES key envelope.
+ */
+export async function decryptGroupKeyFromMember(params: {
+  myIdentityPrivateKeyBase64: string;
+  senderIdentityPublicKeyBase64: string;
+  senderSigningPublicKeyBase64: string;
+  groupId: string;
+  wrappedEnvelope: string;
+}): Promise<{ rawGroupKeyBase64: string; cryptoKey: CryptoKey }> {
+  const {
+    myIdentityPrivateKeyBase64,
+    senderIdentityPublicKeyBase64,
+    senderSigningPublicKeyBase64,
+    groupId,
+    wrappedEnvelope,
+  } = params;
+
+  const parts = wrappedEnvelope.split(':');
+  if (parts.length !== 4 || parts[0] !== 'v1gk') {
+    throw new Error('Malformed encrypted group key');
+  }
+  const [, ephPubB64, wrapped, sigB64] = parts;
+  const aad = `groupkey:${groupId}`;
+
+  const sigOk = ed25519.verify(
+    fromBase64(sigB64),
+    utf8Bytes(`${aad}|${ephPubB64}|${wrapped}`),
+    fromBase64(senderSigningPublicKeyBase64)
+  );
+  if (!sigOk) {
+    throw new Error('Group key Ed25519 signature verification failed');
+  }
+
+  const myPriv = fromBase64(myIdentityPrivateKeyBase64);
+  const senderPub = fromBase64(senderIdentityPublicKeyBase64);
+  const ephPub = fromBase64(ephPubB64);
+  const sStatic = x25519.getSharedSecret(myPriv, senderPub);
+  const sEph = x25519.getSharedSecret(myPriv, ephPub);
+  myPriv.fill(0);
+
+  const wrapKey = await deriveV2WrapKey(sStatic, sEph, aad, 'OutPostChat-GroupKey-v1');
+  sStatic.fill(0);
+  sEph.fill(0);
+
+  const rawKeyBytes = await unwrapRawAesKey(wrapKey, wrapped, aad);
+  try {
+    const rawGroupKeyBase64 = toBase64(rawKeyBytes);
+    const cryptoKey = await importGroupAesKey(rawGroupKeyBase64);
+    return { rawGroupKeyBase64, cryptoKey };
+  } finally {
+    rawKeyBytes.fill(0);
+  }
+}

@@ -28,6 +28,7 @@ import {
   Sparkles,
   Sun,
   User,
+  Users,
   Video,
   X,
 } from 'lucide-react';
@@ -40,6 +41,7 @@ import {
 import { useAppStore } from '../store/useAppStore';
 import type { ConversationSummary, PublicUser } from '../types';
 import { Avatar } from './Avatar';
+import { CreateGroupModal } from './GroupModal';
 import { isVerifiedAccount, VerifiedBadge } from './VerifiedBadge';
 
 interface SidebarProps {
@@ -115,6 +117,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [desktopSearchFocused, setDesktopSearchFocused] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<PublicUser[]>([]);
+  const [groupSearchResults, setGroupSearchResults] = useState<
+    Array<{
+      id: string;
+      username: string;
+      name: string;
+      bio?: string | null;
+      avatarUrl?: string | null;
+      isMember: boolean;
+    }>
+  >([]);
+  const [createGroupOpen, setCreateGroupOpen] = useState(false);
   const [searching, setSearching] = useState(false);
   const [folderTab, setFolderTab] = useState<'all' | 'unread' | 'pinned'>('all');
   const [pushDismissed, setPushDismissed] = useState(false);
@@ -165,17 +178,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const q = searchQuery.trim().toLowerCase().replace(/^@/, '');
     if (!q) {
       setSearchResults([]);
+      setGroupSearchResults([]);
       return;
     }
     const timer = window.setTimeout(async () => {
       setSearching(true);
       try {
-        const res = await apiFetch<{ users: PublicUser[] }>(
-          `/api/users/search?q=${encodeURIComponent(q)}`
-        );
-        setSearchResults(res.users);
+        const res = await apiFetch<{
+          users: PublicUser[];
+          groups?: Array<{
+            id: string;
+            username: string;
+            name: string;
+            bio?: string | null;
+            avatarUrl?: string | null;
+            isMember: boolean;
+          }>;
+        }>(`/api/users/search?q=${encodeURIComponent(q)}`);
+        setSearchResults(res.users ?? []);
+        setGroupSearchResults(res.groups ?? []);
       } catch {
         setSearchResults([]);
+        setGroupSearchResults([]);
       } finally {
         setSearching(false);
       }
@@ -543,6 +567,66 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           )}
 
+          <button
+            type="button"
+            onClick={() => {
+              setMobileSearchOpen(false);
+              setCreateGroupOpen(true);
+            }}
+            className="w-full flex items-center gap-3 px-3.5 py-2.5 hover:bg-[var(--tg-surface-hover)] text-[var(--tg-accent)] font-semibold text-sm border-b border-[var(--tg-border)] transition cursor-pointer"
+          >
+            <span className="w-9 h-9 rounded-full bg-[var(--tg-accent)]/15 flex items-center justify-center shrink-0">
+              <Users className="w-4 h-4" />
+            </span>
+            <span>New Encrypted Group</span>
+          </button>
+
+          {groupSearchResults.length > 0 && (
+            <div className="mb-1">
+              <div className="px-4 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--tg-muted)] bg-[var(--tg-surface)]/50">
+                Groups
+              </div>
+              {groupSearchResults.map((g) => (
+                <div
+                  key={g.id}
+                  onClick={() => {
+                    if (g.isMember) {
+                      setSearchQuery('');
+                      setSearchResults([]);
+                      setGroupSearchResults([]);
+                      setMobileSearchOpen(false);
+                      setDesktopSearchFocused(false);
+                      setActiveView('chat');
+                      onSelectConversation(g.id);
+                    } else {
+                      pushToast(
+                        `@${g.username} is private E2EE — ask an admin to add you`,
+                        'info'
+                      );
+                    }
+                  }}
+                  className="flex items-center gap-3 px-3.5 py-2.5 hover:bg-[var(--tg-surface-hover)] transition cursor-pointer"
+                >
+                  <Avatar
+                    username={g.username}
+                    displayName={g.name}
+                    avatarUrl={g.avatarUrl ?? undefined}
+                    size="md"
+                  />
+                  <div className="flex-1 min-w-0">
+                    <div className="text-[15px] font-semibold truncate flex items-center gap-1.5">
+                      <Users className="w-3.5 h-3.5 text-[var(--tg-accent)] shrink-0" />
+                      <span className="truncate">{g.name}</span>
+                    </div>
+                    <div className="text-xs text-[var(--tg-muted)] truncate">
+                      @{g.username} • {g.isMember ? 'Joined' : 'Private E2EE Group'}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
           <div className="px-4 py-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--tg-muted)] bg-[var(--tg-surface)]/50">
             {searchQuery.trim()
               ? searching
@@ -551,7 +635,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               : 'Type any @username to message or call'}
           </div>
 
-          {searchQuery.trim() && searchResults.length === 0 && !searching ? (
+          {searchQuery.trim() && searchResults.length === 0 && groupSearchResults.length === 0 && !searching ? (
             <div className="text-xs text-[var(--tg-muted)] text-center py-12 px-4">
               No matching <span className="text-[var(--tg-accent)]">@username</span> found
             </div>
@@ -611,7 +695,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           ) : (
             sortedConversations.map((conv) => {
               const isSelected = conv.id === activeConversationId;
-              const isOnline = Boolean(onlineUserIds[conv.peer.id]);
+              const isOnline = conv.isBot || conv.isGroup ? false : Boolean(onlineUserIds[conv.peer.id]);
               const isTyping = Boolean(typingByConv[conv.id]);
               const isRecording = Boolean(recordingByConv[conv.id]);
               const isPinned = Boolean(pinnedConvIds[conv.id] || conv.isPinned);
@@ -674,10 +758,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <div className="flex-1 min-w-0 py-0.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[15px] font-semibold truncate flex items-center gap-1">
+                        {conv.isGroup && (
+                          <Users
+                            className={`w-3.5 h-3.5 shrink-0 ${
+                              isSelected ? 'md:text-white/90 text-[var(--tg-accent)]' : 'text-[var(--tg-accent)]'
+                            }`}
+                          />
+                        )}
                         <span className="truncate">{conv.peer.displayName}</span>
-                        {isVerifiedAccount(conv.peer) ? (
+                        {!conv.isGroup && isVerifiedAccount(conv.peer) ? (
                           <VerifiedBadge user={conv.peer} inverted={isSelected} />
-                        ) : (
+                        ) : !conv.isGroup ? (
                           <Lock
                             className={`w-3 h-3 shrink-0 ${
                               isSelected
@@ -685,7 +776,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                 : 'text-emerald-500 dark:text-emerald-400/90'
                             }`}
                           />
-                        )}
+                        ) : null}
                         {isMuted && (
                           <BellOff
                             className={`w-3.5 h-3.5 shrink-0 ${
@@ -939,7 +1030,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </>
               )}
             </button>
-            {!contextMenu.conv.isBot && (
+            {!contextMenu.conv.isBot && !contextMenu.conv.isGroup && (
               <button
                 type="button"
                 onClick={() => {
@@ -1014,7 +1105,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   )}
                   {mutedConvIds[mobileSheetConv.id] ? 'Unmute Notifications' : 'Mute Notifications'}
                 </button>
-                {!mobileSheetConv.isBot && (
+                {!mobileSheetConv.isBot && !mobileSheetConv.isGroup && (
                   <button
                     type="button"
                     onClick={() => {
@@ -1122,6 +1213,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   type="button"
                   onClick={() => {
                     setDrawerOpen(false);
+                    setCreateGroupOpen(true);
+                  }}
+                  className="w-full flex items-center gap-3.5 px-3 py-2.5 rounded-xl text-[14px] font-medium hover:bg-[var(--tg-surface)] transition cursor-pointer"
+                >
+                  <span className="w-7 h-7 rounded-lg bg-[#0EA5E9] text-white flex items-center justify-center shrink-0">
+                    <Users className="w-4 h-4" />
+                  </span>
+                  New Encrypted Group
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDrawerOpen(false);
                     onOpenPrivacy();
                   }}
                   className="w-full flex items-center gap-3.5 px-3 py-2.5 rounded-xl text-[14px] font-medium hover:bg-[var(--tg-surface)] transition cursor-pointer"
@@ -1201,6 +1306,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </>
         )}
       </AnimatePresence>
+
+      {createGroupOpen && (
+        <CreateGroupModal
+          onClose={() => setCreateGroupOpen(false)}
+          onCreated={(conv) => {
+            upsertConversation(conv);
+            setCreateGroupOpen(false);
+            setSearchQuery('');
+            setSearchResults([]);
+            setGroupSearchResults([]);
+            setMobileSearchOpen(false);
+            setDesktopSearchFocused(false);
+            setActiveView('chat');
+            onSelectConversation(conv.id);
+          }}
+        />
+      )}
     </aside>
   );
 };

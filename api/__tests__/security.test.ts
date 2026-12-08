@@ -17,6 +17,8 @@ import {
   startClientSrpLogin,
 } from '../../src/lib/srp.js';
 import conversationsHandler from '../_handlers/conversations/index.js';
+import groupsHandler from '../_handlers/groups/index.js';
+import groupByIdHandler from '../_handlers/groups/[id].js';
 import callSignalHandler from '../_handlers/calls/signal.js';
 import messagesHandler from '../_handlers/messages/index.js';
 import messageByIdHandler from '../_handlers/messages/[id].js';
@@ -1084,5 +1086,206 @@ describe('API Hardening, Zero-IDOR, Immutable Username & Blaze 404 Guard', () =>
     });
     await signupHandler(evaderSameDev.req, evaderSameDev.res);
     expect(evaderSameDev.getResult().statusCode).toBe(403);
+  });
+
+  it('supports E2EE groups with mutable @username/name/bio/avatar and enforces membership IDOR guards', async () => {
+    const mkUser = async (username: string) => {
+      const r = createMockReqRes({
+        method: 'POST',
+        body: {
+          username,
+          displayName: username,
+          ...SAMPLE_SRP,
+          identityPublicKey: 'b'.repeat(44),
+          signingPublicKey: 'c'.repeat(44),
+          encryptedPrivateKeys: '{"v":1,"alg":"argon2id-aes256gcm"}',
+          keySalt: 'd'.repeat(24),
+        },
+      });
+      await signupHandler(r.req, r.res);
+      return {
+        cookies: extractCookies(r.getResult().outHeaders),
+        userId: (r.getResult().jsonBody as { user: { id: string } }).user.id,
+      };
+    };
+
+    const alice = await mkUser('grp_alice');
+    const bob = await mkUser('grp_bob');
+    const charlie = await mkUser('grp_charlie');
+
+    // 1. Reserved / duplicate username rejected with 409
+    const reservedGrp = createMockReqRes({
+      method: 'POST',
+      cookies: alice.cookies,
+      headers: { 'x-outpost-csrf': alice.cookies.outpost_csrf },
+      body: {
+        name: 'Blaze Impostor',
+        username: 'blaze',
+        bio: 'fake',
+        members: [{ userId: alice.userId, encryptedGroupKey: 'v1gk:wrapped_alice_key' }],
+      },
+    });
+    await groupsHandler(reservedGrp.req, reservedGrp.res);
+    expect(reservedGrp.getResult().statusCode).toBe(409);
+
+    const userTakenGrp = createMockReqRes({
+      method: 'POST',
+      cookies: alice.cookies,
+      headers: { 'x-outpost-csrf': alice.cookies.outpost_csrf },
+      body: {
+        name: 'Bob Taken',
+        username: 'grp_bob',
+        bio: 'dup',
+        members: [{ userId: alice.userId, encryptedGroupKey: 'v1gk:wrapped_alice_key' }],
+      },
+    });
+    await groupsHandler(userTakenGrp.req, userTakenGrp.res);
+    expect(userTakenGrp.getResult().statusCode).toBe(409);
+
+    // 2. Alice creates group with mutable metadata + Bob as member
+    const createGrp = createMockReqRes({
+      method: 'POST',
+      cookies: alice.cookies,
+      headers: { 'x-outpost-csrf': alice.cookies.outpost_csrf },
+      body: {
+        name: 'Cyber Ops',
+        username: 'cyber_ops_1',
+        bio: 'Initial group bio',
+        avatarUrl: 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=',
+        members: [
+          { userId: alice.userId, encryptedGroupKey: 'v1gk:wrapped_alice_key' },
+          { userId: bob.userId, encryptedGroupKey: 'v1gk:wrapped_bob_key' },
+        ],
+      },
+    });
+    await groupsHandler(createGrp.req, createGrp.res);
+    expect([200, 201]).toContain(createGrp.getResult().statusCode);
+    const createdConv = (
+      createGrp.getResult().jsonBody as {
+        conversation: { id: string; isGroup: boolean; peer: { username: string; displayName: string; bio: string } };
+      }
+    ).conversation;
+    expect(createdConv.isGroup).toBe(true);
+    expect(createdConv.peer.username).toBe('cyber_ops_1');
+
+    const groupId = createdConv.id;
+
+    // 3. Outsider Charlie cannot read or send messages to the group (IDOR 404)
+    const charlieRead = createMockReqRes({
+      method: 'GET',
+      cookies: charlie.cookies,
+      query: { conversationId: groupId },
+    });
+    await messagesHandler(charlieRead.req, charlieRead.res);
+    expect(charlieRead.getResult().statusCode).toBe(404);
+
+    const charlieSend = createMockReqRes({
+      method: 'POST',
+      cookies: charlie.cookies,
+      headers: { 'x-outpost-csrf': charlie.cookies.outpost_csrf },
+      body: {
+        conversationId: groupId,
+        clientMsgId: 'charlie-grp-1',
+        ciphertext: 'cipher1234',
+        iv: 'iv12345678901234',
+        aad: `${groupId}:${charlie.userId}:charlie-grp-1`,
+        signature: 's'.repeat(64),
+      },
+    });
+    await messagesHandler(charlieSend.req, charlieSend.res);
+    expect(charlieSend.getResult().statusCode).toBe(404);
+
+    // 4. Bob (regular member) cannot update group info -> 403; owner Alice CAN change username/name/bio/avatar
+    const bobEdit = createMockReqRes({
+      method: 'PATCH',
+      cookies: bob.cookies,
+      headers: { 'x-outpost-csrf': bob.cookies.outpost_csrf },
+      query: { id: groupId },
+      body: { action: 'update_info', name: 'Hijacked' },
+    });
+    await groupByIdHandler(bobEdit.req, bobEdit.res);
+    expect(bobEdit.getResult().statusCode).toBe(403);
+
+    const aliceEdit = createMockReqRes({
+      method: 'PATCH',
+      cookies: alice.cookies,
+      headers: { 'x-outpost-csrf': alice.cookies.outpost_csrf },
+      query: { id: groupId },
+      body: {
+        action: 'update_info',
+        name: 'Cyber Ops Reloaded',
+        username: 'cyber_ops_v2',
+        bio: 'Updated bio text',
+        avatarUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      },
+    });
+    await groupByIdHandler(aliceEdit.req, aliceEdit.res);
+    expect(aliceEdit.getResult().statusCode).toBe(200);
+    const updatedGroup = (
+      aliceEdit.getResult().jsonBody as {
+        group: { name: string; username: string; bio: string; avatarUrl: string };
+      }
+    ).group;
+    expect(updatedGroup.name).toBe('Cyber Ops Reloaded');
+    expect(updatedGroup.username).toBe('cyber_ops_v2');
+    expect(updatedGroup.bio).toBe('Updated bio text');
+
+    // 5. Alice adds Charlie -> Charlie can now send & read; then Alice removes Charlie -> blocked again; Bob leaves
+    const addCharlie = createMockReqRes({
+      method: 'PATCH',
+      cookies: alice.cookies,
+      headers: { 'x-outpost-csrf': alice.cookies.outpost_csrf },
+      query: { id: groupId },
+      body: {
+        action: 'add_members',
+        members: [{ userId: charlie.userId, encryptedGroupKey: 'v1gk:wrapped_charlie_key' }],
+      },
+    });
+    await groupByIdHandler(addCharlie.req, addCharlie.res);
+    expect(addCharlie.getResult().statusCode).toBe(200);
+
+    const charlieSendOk = createMockReqRes({
+      method: 'POST',
+      cookies: charlie.cookies,
+      headers: { 'x-outpost-csrf': charlie.cookies.outpost_csrf },
+      body: {
+        conversationId: groupId,
+        clientMsgId: 'charlie-grp-2',
+        ciphertext: 'cipher1234',
+        iv: 'iv12345678901234',
+        aad: `${groupId}:${charlie.userId}:charlie-grp-2`,
+        signature: 's'.repeat(64),
+      },
+    });
+    await messagesHandler(charlieSendOk.req, charlieSendOk.res);
+    expect(charlieSendOk.getResult().statusCode).toBe(201);
+
+    const removeCharlie = createMockReqRes({
+      method: 'PATCH',
+      cookies: alice.cookies,
+      headers: { 'x-outpost-csrf': alice.cookies.outpost_csrf },
+      query: { id: groupId },
+      body: { action: 'remove_member', userId: charlie.userId },
+    });
+    await groupByIdHandler(removeCharlie.req, removeCharlie.res);
+    expect(removeCharlie.getResult().statusCode).toBe(200);
+
+    const charlieAfterRemove = createMockReqRes({
+      method: 'GET',
+      cookies: charlie.cookies,
+      query: { conversationId: groupId },
+    });
+    await messagesHandler(charlieAfterRemove.req, charlieAfterRemove.res);
+    expect(charlieAfterRemove.getResult().statusCode).toBe(404);
+
+    const bobLeave = createMockReqRes({
+      method: 'PATCH',
+      cookies: bob.cookies,
+      headers: { 'x-outpost-csrf': bob.cookies.outpost_csrf },
+      query: { id: groupId },
+      body: { action: 'leave' },
+    });
+    await groupByIdHandler(bobLeave.req, bobLeave.res);
+    expect(bobLeave.getResult().statusCode).toBe(200);
   });
 });

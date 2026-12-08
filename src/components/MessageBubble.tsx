@@ -33,6 +33,7 @@ interface MessageBubbleProps {
   isGroupEnd: boolean;
   isHighlighted?: boolean;
   peerDisplayName: string;
+  senderName?: string;
   onReply: (msg: ChatMessage) => void;
   onForward: (msg: ChatMessage) => void;
   onPin: (msg: ChatMessage) => void;
@@ -179,6 +180,7 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
   isGroupStart,
   isGroupEnd,
   isHighlighted,
+  senderName,
   onReply,
   onForward,
   onPin,
@@ -665,13 +667,8 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
             document.body
           )}
 
-        {/* Authentic Telegram Grouped Bubble */}
+        {/* Authentic Telegram Grouped Bubble (opens menu only on long-press / right-click) */}
         <div
-          onClick={(e) => {
-            if ((e.target as HTMLElement).closest('a, button, img, video')) return;
-            if (Date.now() - openedByLongPressAtRef.current < 450) return;
-            openContextMenuSmart(false);
-          }}
           onContextMenu={(e) => {
             e.preventDefault();
             openedByLongPressAtRef.current = Date.now();
@@ -706,6 +703,13 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
                 d="M0 20c5.5 0 9.5-3.2 11-8.5C9 15 5 17 0 17v3z"
               />
             </svg>
+          )}
+
+          {/* Group Sender Name */}
+          {!isOwn && senderName && (
+            <div className="text-[12px] font-semibold text-[var(--tg-accent)] mb-0.5 leading-snug">
+              {senderName}
+            </div>
           )}
 
           {/* Forwarded Label */}
@@ -971,5 +975,6 @@ export const MessageBubble = React.memo(
     prev.isGroupStart === next.isGroupStart &&
     prev.isGroupEnd === next.isGroupEnd &&
     prev.isHighlighted === next.isHighlighted &&
-    prev.peerDisplayName === next.peerDisplayName
+    prev.peerDisplayName === next.peerDisplayName &&
+    prev.senderName === next.senderName
 );

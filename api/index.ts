@@ -11,6 +11,8 @@ import botAnnouncements from './_handlers/bot/announcements.js';
 import callsSignal from './_handlers/calls/signal.js';
 import conversationsById from './_handlers/conversations/[id].js';
 import conversationsIndex from './_handlers/conversations/index.js';
+import groupsById from './_handlers/groups/[id].js';
+import groupsIndex from './_handlers/groups/index.js';
 import keysPrekeys from './_handlers/keys/prekeys.js';
 import mediaDownloadUrl from './_handlers/media/download-url.js';
 import mediaSandboxBlob from './_handlers/media/sandbox-blob.js';
@@ -39,6 +41,7 @@ const STATIC_ROUTES: Record<string, Handler> = {
   'bot/announcements': botAnnouncements,
   'calls/signal': callsSignal,
   conversations: conversationsIndex,
+  groups: groupsIndex,
   'keys/prekeys': keysPrekeys,
   'media/download-url': mediaDownloadUrl,
   'media/sandbox-blob': mediaSandboxBlob,
@@ -85,6 +88,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       if (resource === 'conversations') {
         req.query = { ...req.query, id };
         return await conversationsById(req, res);
+      }
+      if (resource === 'groups') {
+        req.query = { ...req.query, id };
+        return await groupsById(req, res);
       }
       if (resource === 'messages') {
         req.query = { ...req.query, id };

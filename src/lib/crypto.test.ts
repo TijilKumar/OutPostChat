@@ -1,15 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import {
   computeSafetyNumber,
+  decryptGroupKeyFromMember,
   decryptMediaBytes,
   decryptMessageEnvelope,
   decryptSignalingPayload,
   deriveAuthProof,
   deriveConversationKey,
+  encryptGroupKeyForMember,
   encryptMediaBytes,
   encryptMessageEnvelope,
   encryptSignalingPayload,
+  generateRawGroupKey,
   generateUserKeyBundle,
+  importGroupAesKey,
   unlockPrivateKeys,
 } from './crypto';
 
@@ -175,5 +179,74 @@ describe('Zero-Knowledge Client Cryptography (src/lib/crypto.ts)', () => {
     const sigEnv = await encryptSignalingPayload(keyAlice, { type: 'offer', sdp: 'v=0...' });
     const sigDec = await decryptSignalingPayload<{ type: string; sdp: string }>(keyAlice, sigEnv);
     expect(sigDec).toEqual({ type: 'offer', sdp: 'v=0...' });
+  });
+
+  it('wraps, unwraps, and verifies group encryption keys and rejects tampered sender signatures', async () => {
+    const alice = await generateUserKeyBundle('AliceGroupKey1!');
+    const bob = await generateUserKeyBundle('BobGroupKey2!');
+    const eve = await generateUserKeyBundle('EveAttacker3!');
+    const groupId = 'grp-crypto-test-1';
+
+    const rawGroupKeyBase64 = generateRawGroupKey();
+    const wrappedForBob = await encryptGroupKeyForMember({
+      myIdentityPrivateKeyBase64: alice.privateKeys.identityPrivateKey,
+      mySigningPrivateKeyBase64: alice.privateKeys.signingPrivateKey,
+      memberIdentityPublicKeyBase64: bob.identityPublicKey,
+      groupId,
+      rawGroupKeyBase64,
+    });
+
+    const unwrapped = await decryptGroupKeyFromMember({
+      myIdentityPrivateKeyBase64: bob.privateKeys.identityPrivateKey,
+      senderIdentityPublicKeyBase64: alice.identityPublicKey,
+      senderSigningPublicKeyBase64: alice.signingPublicKey,
+      groupId,
+      wrappedEnvelope: wrappedForBob,
+    });
+    expect(unwrapped.rawGroupKeyBase64).toBe(rawGroupKeyBase64);
+
+    // Confirm both members derive identical AES-GCM key for message encryption/decryption
+    const aliceGroupKey = await importGroupAesKey(rawGroupKeyBase64);
+    const msgEnv = await encryptMessageEnvelope({
+      conversationKey: aliceGroupKey,
+      signingPrivateKeyBase64: alice.privateKeys.signingPrivateKey,
+      conversationId: groupId,
+      senderId: 'alice-1',
+      clientMsgId: 'm-grp-1',
+      payload: { kind: 'text', text: 'Group secret hello', sentAt: Date.now() },
+    });
+    const decrypted = await decryptMessageEnvelope({
+      conversationKey: unwrapped.cryptoKey,
+      senderSigningPublicKeyBase64: alice.signingPublicKey,
+      record: {
+        conversationId: groupId,
+        senderId: 'alice-1',
+        clientMsgId: 'm-grp-1',
+        ...msgEnv,
+      },
+    });
+    expect(decrypted.signatureValid).toBe(true);
+    expect(decrypted.payload.text).toBe('Group secret hello');
+
+    // Wrong signing key or wrong groupId must be rejected
+    await expect(
+      decryptGroupKeyFromMember({
+        myIdentityPrivateKeyBase64: bob.privateKeys.identityPrivateKey,
+        senderIdentityPublicKeyBase64: alice.identityPublicKey,
+        senderSigningPublicKeyBase64: eve.signingPublicKey,
+        groupId,
+        wrappedEnvelope: wrappedForBob,
+      })
+    ).rejects.toThrow();
+
+    await expect(
+      decryptGroupKeyFromMember({
+        myIdentityPrivateKeyBase64: bob.privateKeys.identityPrivateKey,
+        senderIdentityPublicKeyBase64: alice.identityPublicKey,
+        senderSigningPublicKeyBase64: alice.signingPublicKey,
+        groupId: 'other-group',
+        wrappedEnvelope: wrappedForBob,
+      })
+    ).rejects.toThrow();
   });
 });

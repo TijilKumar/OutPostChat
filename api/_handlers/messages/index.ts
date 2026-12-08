@@ -42,9 +42,55 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         .eq('id', conversationId)
         .maybeSingle();
 
-      // Strict IDOR protection: requester MUST be a participant
+      // Strict IDOR protection: requester MUST be a participant or group member
       if (!conv || (conv.participant_a !== auth.user.id && conv.participant_b !== auth.user.id)) {
-        return res.status(404).json({ error: 'Conversation not found' });
+        const { data: member } = await sb
+          .from('group_members')
+          .select('id')
+          .eq('group_id', conversationId)
+          .eq('user_id', auth.user.id)
+          .maybeSingle();
+
+        if (!member) {
+          return res.status(404).json({ error: 'Conversation not found' });
+        }
+
+        void sb
+          .from('group_messages')
+          .delete()
+          .eq('group_id', conversationId)
+          .lt('expires_at', nowIso);
+
+        const { data: gRows, error: gErr } = await sb
+          .from('group_messages')
+          .select('*')
+          .eq('group_id', conversationId)
+          .gt('expires_at', nowIso)
+          .not('deleted_for_users', 'cs', `{${auth.user.id}}`)
+          .order('created_at', { ascending: true })
+          .limit(200);
+
+        if (gErr) return res.status(500).json({ error: 'Failed to fetch group messages' });
+        return res.status(200).json({
+          messages: (gRows ?? []).map((m) => ({
+            id: m.id,
+            conversationId: m.group_id,
+            senderId: m.sender_id,
+            clientMsgId: m.client_msg_id,
+            ciphertext: m.ciphertext,
+            iv: m.iv,
+            aad: m.aad,
+            signature: m.signature,
+            mediaStoragePath: m.media_storage_path,
+            mediaSizeBytes: Number(m.media_size_bytes ?? 0),
+            isEdited: m.is_edited,
+            editedAt: m.edited_at,
+            status: 'delivered',
+            reactions: m.reactions ?? {},
+            expiresAt: m.expires_at,
+            createdAt: m.created_at,
+          })),
+        });
       }
 
       // Purge expired disappearing messages in background while filtering on SELECT
@@ -91,7 +137,37 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const db = getSandboxDb();
     const conv = db.conversations.find((c) => c.id === conversationId);
     if (!conv || (conv.participant_a !== auth.user.id && conv.participant_b !== auth.user.id)) {
-      return res.status(404).json({ error: 'Conversation not found' });
+      const isGrpMember = db.group_members.some(
+        (gm) => gm.group_id === conversationId && gm.user_id === auth.user.id
+      );
+      if (!isGrpMember) {
+        return res.status(404).json({ error: 'Conversation not found' });
+      }
+      const nowMs = Date.now();
+      db.group_messages = db.group_messages.filter(
+        (m) => !m.expires_at || new Date(m.expires_at).getTime() > nowMs
+      );
+      const gMsgs = db.group_messages
+        .filter((m) => m.group_id === conversationId && !m.deleted_for_users.includes(auth.user.id))
+        .map((m) => ({
+          id: m.id,
+          conversationId: m.group_id,
+          senderId: m.sender_id,
+          clientMsgId: m.client_msg_id,
+          ciphertext: m.ciphertext,
+          iv: m.iv,
+          aad: m.aad,
+          signature: m.signature,
+          mediaStoragePath: m.media_storage_path,
+          mediaSizeBytes: m.media_size_bytes,
+          isEdited: m.is_edited,
+          editedAt: m.edited_at,
+          status: 'delivered' as const,
+          reactions: m.reactions,
+          expiresAt: m.expires_at,
+          createdAt: m.created_at,
+        }));
+      return res.status(200).json({ messages: gMsgs });
     }
     const nowMs = Date.now();
     db.messages = db.messages.filter((m) => !m.expires_at || new Date(m.expires_at).getTime() > nowMs);
@@ -165,7 +241,84 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         .maybeSingle();
 
       if (!conv || (conv.participant_a !== auth.user.id && conv.participant_b !== auth.user.id)) {
-        return res.status(404).json({ error: 'Conversation not found' });
+        const [{ data: member }, { data: grp }] = await Promise.all([
+          sb
+            .from('group_members')
+            .select('id')
+            .eq('group_id', body.conversationId)
+            .eq('user_id', auth.user.id)
+            .maybeSingle(),
+          sb
+            .from('groups')
+            .select('id, name, disappearing_seconds')
+            .eq('id', body.conversationId)
+            .maybeSingle(),
+        ]);
+
+        if (!member || !grp) {
+          return res.status(404).json({ error: 'Conversation not found' });
+        }
+
+        const expiresAt = computeMessageExpiry(now, grp.disappearing_seconds);
+        const { data: gInserted, error: gErr } = await sb
+          .from('group_messages')
+          .insert({
+            id: msgId,
+            group_id: body.conversationId,
+            sender_id: auth.user.id,
+            client_msg_id: body.clientMsgId,
+            ciphertext: body.ciphertext,
+            iv: body.iv,
+            aad: body.aad,
+            signature: body.signature,
+            media_storage_path: body.mediaStoragePath ?? null,
+            media_size_bytes: mediaBytes,
+            expires_at: expiresAt,
+            created_at: now.toISOString(),
+          })
+          .select('*')
+          .single();
+
+        if (gErr || !gInserted) {
+          return res.status(500).json({ error: 'Failed to persist group message' });
+        }
+
+        const grpUpdates: Array<PromiseLike<unknown>> = [
+          sb
+            .from('groups')
+            .update({ last_message_at: now.toISOString() })
+            .eq('id', body.conversationId),
+        ];
+        if (mediaBytes > 0) {
+          grpUpdates.push(
+            sb
+              .from('users')
+              .update({ storage_bytes_used: auth.user.storageBytesUsed + mediaBytes })
+              .eq('id', auth.user.id)
+          );
+        }
+        await Promise.all(grpUpdates);
+
+        return res.status(201).json({
+          message: {
+            id: gInserted.id,
+            conversationId: gInserted.group_id,
+            senderId: gInserted.sender_id,
+            clientMsgId: gInserted.client_msg_id,
+            ciphertext: gInserted.ciphertext,
+            iv: gInserted.iv,
+            aad: gInserted.aad,
+            signature: gInserted.signature,
+            mediaStoragePath: gInserted.media_storage_path,
+            mediaSizeBytes: Number(gInserted.media_size_bytes ?? 0),
+            isEdited: gInserted.is_edited,
+            editedAt: gInserted.edited_at,
+            status: 'delivered',
+            reactions: gInserted.reactions ?? {},
+            expiresAt: gInserted.expires_at,
+            createdAt: gInserted.created_at,
+          },
+        });
       }
 
       const expiresAt = computeMessageExpiry(now, conv.disappearing_seconds);
@@ -245,7 +398,56 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const db = getSandboxDb();
     const conv = db.conversations.find((c) => c.id === body.conversationId);
     if (!conv || (conv.participant_a !== auth.user.id && conv.participant_b !== auth.user.id)) {
-      return res.status(404).json({ error: 'Conversation not found' });
+      const grp = db.groups.find((g) => g.id === body.conversationId);
+      const isGrpMember = db.group_members.some(
+        (gm) => gm.group_id === body.conversationId && gm.user_id === auth.user.id
+      );
+      if (!grp || !isGrpMember) {
+        return res.status(404).json({ error: 'Conversation not found' });
+      }
+      const expiresAt = computeMessageExpiry(now, grp.disappearing_seconds);
+      const gRecord = {
+        id: msgId,
+        group_id: body.conversationId,
+        sender_id: auth.user.id,
+        client_msg_id: body.clientMsgId,
+        ciphertext: body.ciphertext,
+        iv: body.iv,
+        aad: body.aad,
+        signature: body.signature,
+        media_storage_path: body.mediaStoragePath ?? null,
+        media_size_bytes: mediaBytes,
+        is_edited: false,
+        edited_at: null,
+        reactions: {},
+        deleted_for_users: [],
+        expires_at: expiresAt,
+        created_at: now.toISOString(),
+      };
+      db.group_messages.push(gRecord);
+      grp.last_message_at = now.toISOString();
+      const senderRow = db.users.find((u) => u.id === auth.user.id);
+      if (senderRow && mediaBytes > 0) senderRow.storage_bytes_used += mediaBytes;
+      return res.status(201).json({
+        message: {
+          id: gRecord.id,
+          conversationId: gRecord.group_id,
+          senderId: gRecord.sender_id,
+          clientMsgId: gRecord.client_msg_id,
+          ciphertext: gRecord.ciphertext,
+          iv: gRecord.iv,
+          aad: gRecord.aad,
+          signature: gRecord.signature,
+          mediaStoragePath: gRecord.media_storage_path,
+          mediaSizeBytes: gRecord.media_size_bytes,
+          isEdited: gRecord.is_edited,
+          editedAt: gRecord.edited_at,
+          status: 'delivered' as const,
+          reactions: gRecord.reactions,
+          expiresAt: gRecord.expires_at,
+          createdAt: gRecord.created_at,
+        },
+      });
     }
     const expiresAt = computeMessageExpiry(now, conv.disappearing_seconds);
 

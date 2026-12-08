@@ -46,7 +46,55 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     if (isSupabaseConfigured()) {
       const sb = getSupabaseAdmin();
       const { data: msg } = await sb.from('messages').select('*').eq('id', messageId).maybeSingle();
-      if (!msg) return res.status(404).json({ error: 'Message not found' });
+      if (!msg) {
+        const { data: gMsg } = await sb
+          .from('group_messages')
+          .select('*')
+          .eq('id', messageId)
+          .maybeSingle();
+        if (!gMsg) return res.status(404).json({ error: 'Message not found' });
+
+        const { data: member } = await sb
+          .from('group_members')
+          .select('id')
+          .eq('group_id', gMsg.group_id)
+          .eq('user_id', auth.user.id)
+          .maybeSingle();
+        if (!member) return res.status(404).json({ error: 'Message not found' });
+
+        if (parsed.data.action === 'edit') {
+          if (gMsg.sender_id !== auth.user.id) {
+            return res.status(403).json({ error: 'Only the sender can edit this message' });
+          }
+          const now = new Date().toISOString();
+          await sb
+            .from('group_messages')
+            .update({
+              ciphertext: parsed.data.ciphertext,
+              iv: parsed.data.iv,
+              signature: parsed.data.signature,
+              is_edited: true,
+              edited_at: now,
+            })
+            .eq('id', messageId);
+          return res.status(200).json({ ok: true, editedAt: now });
+        }
+
+        if (parsed.data.action === 'react') {
+          const nextReactions = { ...(gMsg.reactions ?? {}) };
+          if (!parsed.data.emoji) {
+            delete nextReactions[auth.user.id];
+          } else {
+            nextReactions[auth.user.id] = parsed.data.emoji;
+          }
+          await sb.from('group_messages').update({ reactions: nextReactions }).eq('id', messageId);
+          return res.status(200).json({ ok: true, reactions: nextReactions });
+        }
+
+        if (parsed.data.action === 'status') {
+          return res.status(200).json({ ok: true, status: 'delivered' });
+        }
+      }
 
       const { data: conv } = await sb
         .from('conversations')
@@ -99,7 +147,38 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // Sandbox
     const db = getSandboxDb();
     const msg = db.messages.find((m) => m.id === messageId);
-    if (!msg) return res.status(404).json({ error: 'Message not found' });
+    if (!msg) {
+      const gMsg = db.group_messages.find((m) => m.id === messageId);
+      if (!gMsg) return res.status(404).json({ error: 'Message not found' });
+      const isGrpMember = db.group_members.some(
+        (gm) => gm.group_id === gMsg.group_id && gm.user_id === auth.user.id
+      );
+      if (!isGrpMember) return res.status(404).json({ error: 'Message not found' });
+
+      if (parsed.data.action === 'edit') {
+        if (gMsg.sender_id !== auth.user.id) {
+          return res.status(403).json({ error: 'Only the sender can edit this message' });
+        }
+        gMsg.ciphertext = parsed.data.ciphertext;
+        gMsg.iv = parsed.data.iv;
+        gMsg.signature = parsed.data.signature;
+        gMsg.is_edited = true;
+        gMsg.edited_at = new Date().toISOString();
+        return res.status(200).json({ ok: true, editedAt: gMsg.edited_at });
+      }
+      if (parsed.data.action === 'react') {
+        if (!parsed.data.emoji) {
+          delete gMsg.reactions[auth.user.id];
+        } else {
+          gMsg.reactions[auth.user.id] = parsed.data.emoji;
+        }
+        return res.status(200).json({ ok: true, reactions: { ...gMsg.reactions } });
+      }
+      if (parsed.data.action === 'status') {
+        return res.status(200).json({ ok: true, status: 'delivered' });
+      }
+      return res.status(400).json({ error: 'Unsupported action' });
+    }
     const conv = db.conversations.find((c) => c.id === msg.conversation_id);
     if (!conv || (conv.participant_a !== auth.user.id && conv.participant_b !== auth.user.id)) {
       return res.status(404).json({ error: 'Message not found' });
@@ -141,7 +220,44 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     if (isSupabaseConfigured()) {
       const sb = getSupabaseAdmin();
       const { data: msg } = await sb.from('messages').select('*').eq('id', messageId).maybeSingle();
-      if (!msg) return res.status(404).json({ error: 'Message not found' });
+      if (!msg) {
+        const { data: gMsg } = await sb
+          .from('group_messages')
+          .select('*')
+          .eq('id', messageId)
+          .maybeSingle();
+        if (!gMsg) return res.status(404).json({ error: 'Message not found' });
+
+        const { data: member } = await sb
+          .from('group_members')
+          .select('id')
+          .eq('group_id', gMsg.group_id)
+          .eq('user_id', auth.user.id)
+          .maybeSingle();
+        if (!member) return res.status(404).json({ error: 'Message not found' });
+
+        if (mode === 'me') {
+          const nextDeleted = Array.from(new Set([...(gMsg.deleted_for_users ?? []), auth.user.id]));
+          await sb.from('group_messages').update({ deleted_for_users: nextDeleted }).eq('id', messageId);
+          return res.status(200).json({ ok: true, mode: 'me' });
+        }
+        if (gMsg.sender_id !== auth.user.id) {
+          return res.status(403).json({ error: 'Only the sender can delete for everyone' });
+        }
+        if (gMsg.media_storage_path) {
+          await sb.storage.from('encrypted-media').remove([gMsg.media_storage_path]);
+          if (gMsg.media_size_bytes > 0) {
+            await sb
+              .from('users')
+              .update({
+                storage_bytes_used: Math.max(0, auth.user.storageBytesUsed - Number(gMsg.media_size_bytes)),
+              })
+              .eq('id', auth.user.id);
+          }
+        }
+        await sb.from('group_messages').delete().eq('id', messageId);
+        return res.status(200).json({ ok: true, mode: 'everyone', conversationId: gMsg.group_id });
+      }
 
       const { data: conv } = await sb
         .from('conversations')
@@ -181,7 +297,32 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // Sandbox
     const db = getSandboxDb();
     const idx = db.messages.findIndex((m) => m.id === messageId);
-    if (idx === -1) return res.status(404).json({ error: 'Message not found' });
+    if (idx === -1) {
+      const gIdx = db.group_messages.findIndex((m) => m.id === messageId);
+      if (gIdx === -1) return res.status(404).json({ error: 'Message not found' });
+      const gMsg = db.group_messages[gIdx];
+      const isGrpMember = db.group_members.some(
+        (gm) => gm.group_id === gMsg.group_id && gm.user_id === auth.user.id
+      );
+      if (!isGrpMember) return res.status(404).json({ error: 'Message not found' });
+
+      if (mode === 'me') {
+        if (!gMsg.deleted_for_users.includes(auth.user.id)) {
+          gMsg.deleted_for_users.push(auth.user.id);
+        }
+        return res.status(200).json({ ok: true, mode: 'me' });
+      }
+      if (gMsg.sender_id !== auth.user.id) {
+        return res.status(403).json({ error: 'Only the sender can delete for everyone' });
+      }
+      if (gMsg.media_storage_path) {
+        db.blobs.delete(gMsg.media_storage_path);
+        const sender = db.users.find((u) => u.id === auth.user.id);
+        if (sender) sender.storage_bytes_used = Math.max(0, sender.storage_bytes_used - gMsg.media_size_bytes);
+      }
+      db.group_messages.splice(gIdx, 1);
+      return res.status(200).json({ ok: true, mode: 'everyone', conversationId: gMsg.group_id });
+    }
     const msg = db.messages[idx];
     const conv = db.conversations.find((c) => c.id === msg.conversation_id);
     if (!conv || (conv.participant_a !== auth.user.id && conv.participant_b !== auth.user.id)) {

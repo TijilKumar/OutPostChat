@@ -26,46 +26,79 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       void purgeExpiredData().catch(() => {});
       const sb = getSupabaseAdmin();
       const nowIso = new Date().toISOString();
-      const { data: convs, error } = await sb
-        .from('conversations')
-        .select('*')
-        .or(`participant_a.eq.${auth.user.id},participant_b.eq.${auth.user.id}`)
-        .order('last_message_at', { ascending: false });
-
-      if (error) return res.status(500).json({ error: 'Failed to load conversations' });
-      if (!convs || convs.length === 0) return res.status(200).json({ conversations: [] });
-
-      const peerIds = convs.map((c) =>
-        c.participant_a === auth.user.id ? c.participant_b : c.participant_a
-      );
-      const convIds = convs.map((c) => c.id);
-
-      const [{ data: peers }, { data: recentMsgs }, { data: unreadRows }] = await Promise.all([
+      const [convRes, myGroupRes] = await Promise.all([
         sb
-          .from('users')
-          .select('id, username, display_name, bio, avatar_url, role, identity_public_key, signing_public_key, last_seen_at')
-          .in('id', peerIds),
-        sb
-          .from('messages')
+          .from('conversations')
           .select('*')
-          .in('conversation_id', convIds)
-          .gt('expires_at', nowIso)
-          .not('deleted_for_users', 'cs', `{${auth.user.id}}`)
-          .order('created_at', { ascending: false })
-          .limit(500),
+          .or(`participant_a.eq.${auth.user.id},participant_b.eq.${auth.user.id}`)
+          .order('last_message_at', { ascending: false }),
         sb
-          .from('messages')
-          .select('conversation_id')
-          .in('conversation_id', convIds)
-          .neq('sender_id', auth.user.id)
-          .neq('status', 'read')
-          .gt('expires_at', nowIso)
-          .not('deleted_for_users', 'cs', `{${auth.user.id}}`),
+          .from('group_members')
+          .select('group_id, role, encrypted_group_key, key_sender_id')
+          .eq('user_id', auth.user.id),
       ]);
 
+      const { data: convs, error } = convRes;
+      if (error) return res.status(500).json({ error: 'Failed to load conversations' });
+      const myGroupMemberships = myGroupRes.error ? [] : myGroupRes.data ?? [];
+
+      const safeConvs = convs ?? [];
+      if (safeConvs.length === 0 && myGroupMemberships.length === 0) {
+        return res.status(200).json({ conversations: [] });
+      }
+
+      const peerIds = safeConvs.map((c) =>
+        c.participant_a === auth.user.id ? c.participant_b : c.participant_a
+      );
+      const convIds = safeConvs.map((c) => c.id);
+
+      const [{ data: peers }, { data: recentMsgs }, { data: unreadRows }] =
+        safeConvs.length > 0
+          ? await Promise.all([
+              sb
+                .from('users')
+                .select('id, username, display_name, bio, avatar_url, role, identity_public_key, signing_public_key, last_seen_at')
+                .in('id', peerIds),
+              sb
+                .from('messages')
+                .select('*')
+                .in('conversation_id', convIds)
+                .gt('expires_at', nowIso)
+                .not('deleted_for_users', 'cs', `{${auth.user.id}}`)
+                .order('created_at', { ascending: false })
+                .limit(500),
+              sb
+                .from('messages')
+                .select('conversation_id')
+                .in('conversation_id', convIds)
+                .neq('sender_id', auth.user.id)
+                .neq('status', 'read')
+                .gt('expires_at', nowIso)
+                .not('deleted_for_users', 'cs', `{${auth.user.id}}`),
+            ])
+          : [{ data: [] }, { data: [] }, { data: [] }];
+
       const peerMap = new Map((peers ?? []).map((p) => [p.id, p]));
-      const lastMsgByConv = new Map<string, (typeof recentMsgs extends Array<infer T> | null ? T : never)>();
-      for (const m of recentMsgs ?? []) {
+      interface DirectMsgRow {
+        id: string;
+        conversation_id: string;
+        sender_id: string;
+        client_msg_id: string;
+        ciphertext: string;
+        iv: string;
+        aad: string;
+        signature: string;
+        media_storage_path: string | null;
+        media_size_bytes: number | null;
+        is_edited: boolean;
+        edited_at: string | null;
+        status: string;
+        reactions: Record<string, string> | null;
+        expires_at: string | null;
+        created_at: string;
+      }
+      const lastMsgByConv = new Map<string, DirectMsgRow>();
+      for (const m of (recentMsgs ?? []) as DirectMsgRow[]) {
         if (!lastMsgByConv.has(m.conversation_id)) {
           lastMsgByConv.set(m.conversation_id, m);
         }
@@ -90,7 +123,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           )
         );
         for (const r of missingResults) {
-          const lm = r.data?.[0];
+          const lm = (r.data?.[0] ?? null) as DirectMsgRow | null;
           if (lm) lastMsgByConv.set(lm.conversation_id, lm);
         }
       }
@@ -100,7 +133,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         unreadByConv.set(row.conversation_id, (unreadByConv.get(row.conversation_id) ?? 0) + 1);
       }
 
-      const results = convs.map((c) => {
+      const results = safeConvs.map((c) => {
         const peerId = c.participant_a === auth.user.id ? c.participant_b : c.participant_a;
         const peer = peerMap.get(peerId);
         if (!peer) return null;
@@ -145,7 +178,128 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         };
       });
 
-      return res.status(200).json({ conversations: results.filter(Boolean) });
+      const directList = results.filter(Boolean);
+
+      // Load E2EE Group Conversations
+      const groupList: Array<Record<string, unknown>> = [];
+      if (myGroupMemberships.length > 0) {
+        const myGroupIds = myGroupMemberships.map((gm) => gm.group_id);
+        const [{ data: groupRows }, { data: allGroupMembers }, { data: recentGroupMsgs }] =
+          await Promise.all([
+            sb
+              .from('groups')
+              .select('*')
+              .in('id', myGroupIds)
+              .order('last_message_at', { ascending: false }),
+            sb
+              .from('group_members')
+              .select('group_id, user_id, role')
+              .in('group_id', myGroupIds),
+            sb
+              .from('group_messages')
+              .select('*')
+              .in('group_id', myGroupIds)
+              .gt('expires_at', nowIso)
+              .not('deleted_for_users', 'cs', `{${auth.user.id}}`)
+              .order('created_at', { ascending: false })
+              .limit(200),
+          ]);
+
+        const allMemberUserIds = Array.from(
+          new Set((allGroupMembers ?? []).map((m) => m.user_id))
+        );
+        const { data: memberUsers } =
+          allMemberUserIds.length > 0
+            ? await sb
+                .from('users')
+                .select('id, username, display_name, bio, avatar_url, role, identity_public_key, signing_public_key, last_seen_at')
+                .in('id', allMemberUserIds)
+            : { data: [] };
+        const memberUserMap = new Map((memberUsers ?? []).map((u) => [u.id, u]));
+        const myMemMap = new Map(myGroupMemberships.map((m) => [m.group_id, m]));
+        const lastGroupMsgMap = new Map<string, NonNullable<typeof recentGroupMsgs>[number]>();
+        for (const gm of recentGroupMsgs ?? []) {
+          if (!lastGroupMsgMap.has(gm.group_id)) {
+            lastGroupMsgMap.set(gm.group_id, gm);
+          }
+        }
+
+        for (const g of groupRows ?? []) {
+          const myMem = myMemMap.get(g.id);
+          if (!myMem) continue;
+          const grpMembers = (allGroupMembers ?? [])
+            .filter((m) => m.group_id === g.id)
+            .map((m) => {
+              const u = memberUserMap.get(m.user_id);
+              if (!u) return null;
+              return {
+                id: u.id,
+                username: u.username,
+                displayName: u.display_name,
+                bio: u.bio,
+                avatarUrl: u.avatar_url,
+                isVerified: u.username === 'blaze' || u.role === 'SUPER_ADMIN',
+                identityPublicKey: u.identity_public_key,
+                signingPublicKey: u.signing_public_key,
+                lastSeenAt: u.last_seen_at,
+                groupRole: m.role,
+              };
+            })
+            .filter(Boolean);
+
+          const lm = lastGroupMsgMap.get(g.id) ?? null;
+          groupList.push({
+            id: g.id,
+            isGroup: true,
+            groupRole: myMem.role,
+            encryptedGroupKey: myMem.encrypted_group_key,
+            keySenderId: myMem.key_sender_id,
+            memberCount: grpMembers.length,
+            members: grpMembers,
+            peer: {
+              id: g.id,
+              username: g.username,
+              displayName: g.name,
+              bio: g.bio,
+              avatarUrl: g.avatar_url,
+              identityPublicKey: '',
+              signingPublicKey: '',
+              lastSeenAt: g.last_message_at,
+            },
+            disappearingSeconds: g.disappearing_seconds,
+            lastMessageAt: g.last_message_at,
+            unreadCount: 0,
+            lastMessage: lm
+              ? {
+                  id: lm.id,
+                  conversationId: lm.group_id,
+                  senderId: lm.sender_id,
+                  clientMsgId: lm.client_msg_id,
+                  ciphertext: lm.ciphertext,
+                  iv: lm.iv,
+                  aad: lm.aad,
+                  signature: lm.signature,
+                  mediaStoragePath: lm.media_storage_path,
+                  mediaSizeBytes: Number(lm.media_size_bytes ?? 0),
+                  isEdited: lm.is_edited,
+                  editedAt: lm.edited_at,
+                  status: 'delivered',
+                  reactions: lm.reactions ?? {},
+                  expiresAt: lm.expires_at,
+                  createdAt: lm.created_at,
+                }
+              : null,
+          });
+        }
+      }
+
+      const combined = [...directList, ...groupList].sort((a, b) =>
+        String((b as { lastMessageAt: string }).lastMessageAt).localeCompare(
+          String((a as { lastMessageAt: string }).lastMessageAt)
+        )
+      );
+
+      return res.status(200).json({ conversations: combined });
     }
 
     // Sandbox
@@ -209,7 +363,89 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       })
       .filter(Boolean);
 
-    return res.status(200).json({ conversations: results });
+    const sandboxGroups = db.group_members
+      .filter((gm) => gm.user_id === auth.user.id)
+      .map((myMem) => {
+        const g = db.groups.find((x) => x.id === myMem.group_id);
+        if (!g) return null;
+        const grpMembers = db.group_members
+          .filter((m) => m.group_id === g.id)
+          .map((m) => {
+            const u = db.users.find((x) => x.id === m.user_id);
+            if (!u) return null;
+            return {
+              id: u.id,
+              username: u.username,
+              displayName: u.display_name,
+              bio: u.bio,
+              avatarUrl: u.avatar_url,
+              isVerified: u.username === 'blaze' || u.role === 'SUPER_ADMIN',
+              identityPublicKey: u.identity_public_key,
+              signingPublicKey: u.signing_public_key,
+              lastSeenAt: u.last_seen_at,
+              groupRole: m.role,
+            };
+          })
+          .filter(Boolean);
+        const visibleGMsgs = db.group_messages.filter(
+          (m) =>
+            m.group_id === g.id &&
+            !m.deleted_for_users.includes(auth.user.id) &&
+            (!m.expires_at || new Date(m.expires_at).getTime() > nowMs)
+        );
+        const lm = visibleGMsgs[visibleGMsgs.length - 1] ?? null;
+        return {
+          id: g.id,
+          isGroup: true,
+          groupRole: myMem.role,
+          encryptedGroupKey: myMem.encrypted_group_key,
+          keySenderId: myMem.key_sender_id,
+          memberCount: grpMembers.length,
+          members: grpMembers,
+          peer: {
+            id: g.id,
+            username: g.username,
+            displayName: g.name,
+            bio: g.bio,
+            avatarUrl: g.avatar_url,
+            identityPublicKey: '',
+            signingPublicKey: '',
+            lastSeenAt: g.last_message_at,
+          },
+          disappearingSeconds: g.disappearing_seconds,
+          lastMessageAt: g.last_message_at,
+          unreadCount: 0,
+          lastMessage: lm
+            ? {
+                id: lm.id,
+                conversationId: lm.group_id,
+                senderId: lm.sender_id,
+                clientMsgId: lm.client_msg_id,
+                ciphertext: lm.ciphertext,
+                iv: lm.iv,
+                aad: lm.aad,
+                signature: lm.signature,
+                mediaStoragePath: lm.media_storage_path,
+                mediaSizeBytes: lm.media_size_bytes,
+                isEdited: lm.is_edited,
+                editedAt: lm.edited_at,
+                status: 'delivered' as const,
+                reactions: lm.reactions,
+                expiresAt: lm.expires_at,
+                createdAt: lm.created_at,
+              }
+            : null,
+        };
+      })
+      .filter(Boolean);
+
+    const combinedSandbox = [...results, ...sandboxGroups].sort((a, b) =>
+      String((b as { lastMessageAt: string }).lastMessageAt).localeCompare(
+        String((a as { lastMessageAt: string }).lastMessageAt)
+      )
+    );
+
+    return res.status(200).json({ conversations: combinedSandbox });
   }
 
   if (req.method === 'POST') {

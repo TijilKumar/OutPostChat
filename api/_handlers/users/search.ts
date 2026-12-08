@@ -27,20 +27,41 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const sb = getSupabaseAdmin();
     // Escape LIKE/ILIKE wildcards (`_`, `%`, `\`) so `_` cannot act as wildcard enumeration
     const escapedPrefix = rawQ.replace(/[\\%_]/g, '\\$&');
-    const { data, error } = await sb
-      .from('users')
-      .select('id, username, display_name, bio, avatar_url, role, identity_public_key, signing_public_key, last_seen_at')
-      .ilike('username', `${escapedPrefix}%`)
-      .eq('is_banned', false)
-      .neq('id', auth.user.id)
-      .limit(15);
+    const [usersRes, groupsRes] = await Promise.all([
+      sb
+        .from('users')
+        .select('id, username, display_name, bio, avatar_url, role, identity_public_key, signing_public_key, last_seen_at')
+        .ilike('username', `${escapedPrefix}%`)
+        .eq('is_banned', false)
+        .neq('id', auth.user.id)
+        .limit(15),
+      sb
+        .from('groups')
+        .select('id, username, name, bio, avatar_url')
+        .ilike('username', `${escapedPrefix}%`)
+        .limit(8),
+    ]);
 
-    if (error) {
+    if (usersRes.error) {
       return res.status(500).json({ error: 'Search failed' });
     }
 
+    const matchingGroups = groupsRes.error ? [] : groupsRes.data ?? [];
+    let memberGroupSet = new Set<string>();
+    if (matchingGroups.length > 0) {
+      const { data: myMem } = await sb
+        .from('group_members')
+        .select('group_id')
+        .eq('user_id', auth.user.id)
+        .in(
+          'group_id',
+          matchingGroups.map((g) => g.id)
+        );
+      memberGroupSet = new Set((myMem ?? []).map((m) => m.group_id));
+    }
+
     return res.status(200).json({
-      users: (data ?? []).map((u) => ({
+      users: (usersRes.data ?? []).map((u) => ({
         id: u.id,
         username: u.username,
         displayName: u.display_name,
@@ -51,11 +72,20 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         signingPublicKey: u.signing_public_key,
         lastSeenAt: u.last_seen_at,
       })),
+      groups: matchingGroups.map((g) => ({
+        id: g.id,
+        username: g.username,
+        name: g.name,
+        bio: g.bio,
+        avatarUrl: g.avatar_url,
+        isMember: memberGroupSet.has(g.id),
+      })),
     });
   }
 
-  const users = getSandboxDb()
-    .users.filter(
+  const db = getSandboxDb();
+  const users = db.users
+    .filter(
       (u) => !u.is_banned && u.id !== auth.user.id && u.username.startsWith(rawQ)
     )
     .slice(0, 15)
@@ -71,5 +101,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       lastSeenAt: u.last_seen_at,
     }));
 
-  return res.status(200).json({ users });
+  const groups = db.groups
+    .filter((g) => g.username.startsWith(rawQ))
+    .slice(0, 8)
+    .map((g) => ({
+      id: g.id,
+      username: g.username,
+      name: g.name,
+      bio: g.bio,
+      avatarUrl: g.avatar_url,
+      isMember: db.group_members.some((m) => m.group_id === g.id && m.user_id === auth.user.id),
+    }));
+
+  return res.status(200).json({ users, groups });
 }

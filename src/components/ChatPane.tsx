@@ -22,6 +22,7 @@ import {
   ShieldCheck,
   Smile,
   Square,
+  Users,
   X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
@@ -42,6 +43,7 @@ import type {
   PublicUser,
 } from '../types';
 import { Avatar } from './Avatar';
+import { EditGroupModal } from './GroupModal';
 import { MessageBubble } from './MessageBubble';
 import { SafetyNumberModal } from './Modals';
 import { PeerInfoBody, PeerProfileModal } from './PeerProfileModal';
@@ -124,6 +126,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const [searchOpen, setSearchOpen] = useState(false);
   const [inChatQuery, setInChatQuery] = useState('');
   const [safetyModalOpen, setSafetyModalOpen] = useState(false);
+  const [groupModalOpen, setGroupModalOpen] = useState(false);
   const [desktopInfoOpen, setDesktopInfoOpen] = useState(false);
   const [mobileInfoOpen, setMobileInfoOpen] = useState(false);
   const [showScrollDown, setShowScrollDown] = useState(false);
@@ -232,25 +235,27 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   // Mark unread peer messages as read + schedule View-Once burn (10s after read)
   useEffect(() => {
     if (!conversation || !user || conversation.isBot) return;
-    const unread = rawMessages.filter((m) => m.senderId !== user.id && m.status !== 'read');
-    for (const m of unread) {
-      if (markingReadIdsRef.current.has(m.id)) continue;
-      markingReadIdsRef.current.add(m.id);
-      void apiFetch(`/api/messages/${m.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ action: 'status', status: 'read' }),
-      })
-        .then(() => {
-          appendOrUpdateMessage(conversation.id, { ...m, status: 'read' });
-          broadcastToConv(conversation.id, {
-            event: 'msg:status',
-            messageId: m.id,
-            status: 'read',
-          } as never);
+    if (!conversation.isGroup) {
+      const unread = rawMessages.filter((m) => m.senderId !== user.id && m.status !== 'read');
+      for (const m of unread) {
+        if (markingReadIdsRef.current.has(m.id)) continue;
+        markingReadIdsRef.current.add(m.id);
+        void apiFetch(`/api/messages/${m.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ action: 'status', status: 'read' }),
         })
-        .catch(() => {
-          markingReadIdsRef.current.delete(m.id);
-        });
+          .then(() => {
+            appendOrUpdateMessage(conversation.id, { ...m, status: 'read' });
+            broadcastToConv(conversation.id, {
+              event: 'msg:status',
+              messageId: m.id,
+              status: 'read',
+            } as never);
+          })
+          .catch(() => {
+            markingReadIdsRef.current.delete(m.id);
+          });
+      }
     }
 
     for (const m of rawMessages) {
@@ -749,10 +754,17 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     if (!conversation) return;
     setOptionsOpen(false);
     try {
-      await apiFetch(`/api/conversations/${conversation.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ disappearingSeconds: seconds }),
-      });
+      if (conversation.isGroup) {
+        await apiFetch(`/api/groups/${conversation.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ action: 'update_info', disappearingSeconds: seconds }),
+        });
+      } else {
+        await apiFetch(`/api/conversations/${conversation.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ disappearingSeconds: seconds }),
+        });
+      }
       upsertConversation({ ...conversation, disappearingSeconds: seconds });
       broadcastToConv(conversation.id, {
         event: 'timer:update',
@@ -775,6 +787,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         user &&
           conversation &&
           !conversation.isBot &&
+          !conversation.isGroup &&
           !peerKeyChange &&
           isPeerKeyVerifiedLocally(user.id, conversation.peer)
       ),
@@ -799,6 +812,10 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   }
 
   const handleOpenProfile = () => {
+    if (conversation?.isGroup) {
+      setGroupModalOpen(true);
+      return;
+    }
     if (window.innerWidth >= 1024) {
       setDesktopInfoOpen((v) => !v);
     } else {
@@ -809,6 +826,14 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const statusNode = (isMobileHeader: boolean) => {
     if (conversation.isBot) {
       return <span>bot</span>;
+    }
+    if (conversation.isGroup) {
+      const count = conversation.memberCount ?? conversation.members?.length ?? 1;
+      return (
+        <span>
+          @{conversation.peer.username} • {count} {count === 1 ? 'member' : 'members'}
+        </span>
+      );
     }
     if (isPeerRecording) {
       return (
@@ -1040,7 +1065,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 displayName={conversation.peer.displayName}
                 avatarUrl={conversation.peer.avatarUrl}
                 size="sm"
-                online={conversation.isBot ? false : isPeerOnline}
+                online={conversation.isBot || conversation.isGroup ? false : isPeerOnline}
                 ringClass="ring-[var(--tg-header-desktop)]"
               />
 
@@ -1049,8 +1074,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   <span className="text-[15.5px] font-semibold truncate leading-snug">
                     {conversation.peer.displayName}
                   </span>
-                  <VerifiedBadge user={conversation.peer} />
-                  {!conversation.isBot && (
+                  {!conversation.isGroup && <VerifiedBadge user={conversation.peer} />}
+                  {!conversation.isBot && !conversation.isGroup && (
                     <span
                       onClick={(e) => {
                         e.stopPropagation();
@@ -1093,7 +1118,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           </div>
 
           <div className="flex items-center gap-0.5 relative shrink-0 text-[var(--tg-muted)]">
-            {!conversation.isBot && (
+            {!conversation.isBot && !conversation.isGroup && (
               <button
                 type="button"
                 onClick={() => onStartCall(conversation.id, conversation.peer)}
@@ -1115,16 +1140,27 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               <Search className="w-[18px] h-[18px]" />
             </button>
 
-            <button
-              type="button"
-              onClick={() => setDesktopInfoOpen((v) => !v)}
-              title="Toggle User Info Panel"
-              className={`hidden lg:inline-flex p-2.5 rounded-full hover:bg-[var(--tg-surface)] transition cursor-pointer ${
-                desktopInfoOpen ? 'text-[var(--tg-accent)] bg-[var(--tg-accent)]/10' : 'hover:text-[var(--tg-text)]'
-              }`}
-            >
-              <PanelRight className="w-[18px] h-[18px]" />
-            </button>
+            {conversation.isGroup ? (
+              <button
+                type="button"
+                onClick={() => setGroupModalOpen(true)}
+                title="Group Settings & Members"
+                className="inline-flex p-2.5 rounded-full hover:bg-[var(--tg-surface)] hover:text-[var(--tg-accent)] transition cursor-pointer"
+              >
+                <Users className="w-[18px] h-[18px]" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setDesktopInfoOpen((v) => !v)}
+                title="Toggle User Info Panel"
+                className={`hidden lg:inline-flex p-2.5 rounded-full hover:bg-[var(--tg-surface)] transition cursor-pointer ${
+                  desktopInfoOpen ? 'text-[var(--tg-accent)] bg-[var(--tg-accent)]/10' : 'hover:text-[var(--tg-text)]'
+                }`}
+              >
+                <PanelRight className="w-[18px] h-[18px]" />
+              </button>
+            )}
 
             {!conversation.isBot && (
               <button
@@ -1177,24 +1213,38 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   </button>
                 ))}
                 <div className="my-1 border-t border-[var(--tg-border)]" />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOptionsOpen(false);
-                    setSafetyModalOpen(true);
-                  }}
-                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs hover:bg-[var(--tg-surface)] cursor-pointer"
-                >
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
-                  Verify Safety Number
-                </button>
+                {conversation.isGroup ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOptionsOpen(false);
+                      setGroupModalOpen(true);
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs hover:bg-[var(--tg-surface)] cursor-pointer"
+                  >
+                    <Users className="w-3.5 h-3.5 text-[var(--tg-accent)]" />
+                    Group Info &amp; Members
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOptionsOpen(false);
+                      setSafetyModalOpen(true);
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs hover:bg-[var(--tg-surface)] cursor-pointer"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
+                    Verify Safety Number
+                  </button>
+                )}
               </div>
             )}
           </div>
         </header>
 
         {/* Public Key Change Security Warning */}
-        {!conversation.isBot && peerKeyChange && (
+        {!conversation.isBot && !conversation.isGroup && peerKeyChange && (
           <div className="relative z-20 px-3 sm:px-4 py-2 bg-rose-950/90 border-b border-rose-500/35 flex items-center justify-between gap-2.5 shrink-0">
             <div className="flex items-center gap-2 min-w-0">
               <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
@@ -1213,7 +1263,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         )}
 
         {/* First-Contact Out-of-Band Verification Notice */}
-        {!conversation.isBot && !peerKeyChange && !isKeyVerifiedOutOfBand && (
+        {!conversation.isBot && !conversation.isGroup && !peerKeyChange && !isKeyVerifiedOutOfBand && (
             <div className="relative z-20 px-3 sm:px-4 py-1.5 bg-[var(--tg-sidebar)]/95 border-b border-[var(--tg-border)] flex items-center justify-between gap-2 shrink-0">
               <span className="text-[11px] text-[var(--tg-muted)] truncate">
                 Compare Safety Number with{' '}
@@ -1351,6 +1401,15 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 !prev || prev.senderId !== msg.senderId || prevDate !== curDate;
               const isGroupEnd =
                 !next || next.senderId !== msg.senderId || nextDate !== curDate;
+              const senderMember =
+                conversation.isGroup && msg.senderId !== user?.id
+                  ? conversation.members?.find((m) => m.id === msg.senderId)
+                  : undefined;
+              const groupSenderName =
+                conversation.isGroup && msg.senderId !== user?.id && isGroupStart
+                  ? senderMember?.displayName ||
+                    (senderMember ? `@${senderMember.username}` : 'Member')
+                  : undefined;
 
               return (
                 <React.Fragment key={msg.id}>
@@ -1368,6 +1427,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                     isGroupEnd={isGroupEnd}
                     isHighlighted={highlightedId === msg.id}
                     peerDisplayName={conversation.peer.displayName}
+                    senderName={groupSenderName}
                     onReply={(m) => {
                       setEditingMsg(null);
                       setReplyTo(m);
@@ -1758,8 +1818,19 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       </AnimatePresence>
 
       {/* Modals */}
-      {safetyModalOpen && (
+      {safetyModalOpen && !conversation.isGroup && (
         <SafetyNumberModal peer={conversation.peer} onClose={() => setSafetyModalOpen(false)} />
+      )}
+
+      {groupModalOpen && conversation.isGroup && (
+        <EditGroupModal
+          conversation={conversation}
+          ensureConversationKey={ensureConversationKey}
+          broadcastGroupUpdate={(cid, patch) => {
+            broadcastToConv(cid, { event: 'group:update', ...patch } as never);
+          }}
+          onClose={() => setGroupModalOpen(false)}
+        />
       )}
 
       {forwardMsg && (

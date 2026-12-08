@@ -41,6 +41,7 @@ interface AppState {
 
   // Derived conversation keys cached in memory ONLY (never persisted to disk)
   conversationKeys: Record<string, CryptoKey>;
+  rawGroupKeys: Record<string, string>;
 
   // UI & Theme
   theme: ThemeMode;
@@ -81,6 +82,7 @@ interface AppState {
   ) => void;
   bumpVerifiedPinsVersion: () => void;
   setConversationKey: (convId: string, key: CryptoKey) => void;
+  setRawGroupKey: (groupId: string, rawKeyBase64: string) => void;
   setTheme: (theme: ThemeMode) => void;
   setWallpaper: (wallpaper: WallpaperStyle) => void;
   updatePrivacy: (patch: Partial<PrivacySettings>) => void;
@@ -129,6 +131,7 @@ export const useAppStore = create<AppState>((set) => ({
   keyChangesByPeerId: {},
   verifiedPinsVersion: 0,
   conversationKeys: {},
+  rawGroupKeys: {},
 
   theme: readInitialTheme(),
   wallpaper: 'telegram-doodles',
@@ -326,6 +329,14 @@ export const useAppStore = create<AppState>((set) => ({
       },
     })),
 
+  setRawGroupKey: (groupId, rawKeyBase64) =>
+    set((s) => ({
+      rawGroupKeys: {
+        ...s.rawGroupKeys,
+        [groupId]: rawKeyBase64,
+      },
+    })),
+
   setTheme: (theme) => {
     try {
       window.localStorage.setItem('outpost_theme', theme);
@@ -382,6 +393,7 @@ export const useAppStore = create<AppState>((set) => ({
       typingByConv: {},
       keyChangesByPeerId: {},
       conversationKeys: {},
+      rawGroupKeys: {},
       activeCall: null,
       activeView: 'chat',
     }),

@@ -309,3 +309,61 @@ CREATE TABLE IF NOT EXISTS public.signup_cooldowns (
 
 CREATE INDEX IF NOT EXISTS idx_signup_cooldowns_exp ON public.signup_cooldowns (expires_at);
 ALTER TABLE public.signup_cooldowns ENABLE ROW LEVEL SECURITY;
+
+-- ------------------------------------------------------------------------------
+-- 14. End-to-End Encrypted Group Chats (Mutable Group Username, Name, PFP & Bio)
+-- ------------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.groups (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  username TEXT UNIQUE NOT NULL CHECK (username ~ '^[a-z0-9_]{3,24}$'),
+  name TEXT NOT NULL CHECK (char_length(name) BETWEEN 1 AND 60),
+  bio TEXT NOT NULL DEFAULT '' CHECK (char_length(bio) <= 200),
+  avatar_url TEXT,
+  owner_id UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+  disappearing_seconds INTEGER NOT NULL DEFAULT 0 CHECK (disappearing_seconds >= 0 AND disappearing_seconds <= 2592000),
+  last_message_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_groups_username ON public.groups (username);
+CREATE INDEX IF NOT EXISTS idx_groups_last_msg ON public.groups (last_message_at DESC);
+ALTER TABLE public.groups ENABLE ROW LEVEL SECURITY;
+
+CREATE TABLE IF NOT EXISTS public.group_members (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  group_id UUID NOT NULL REFERENCES public.groups(id) ON DELETE CASCADE,
+  user_id UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+  role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('owner', 'admin', 'member')),
+  encrypted_group_key TEXT NOT NULL,
+  key_sender_id UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+  joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT unique_group_member UNIQUE (group_id, user_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_group_members_uid ON public.group_members (user_id);
+CREATE INDEX IF NOT EXISTS idx_group_members_gid ON public.group_members (group_id);
+ALTER TABLE public.group_members ENABLE ROW LEVEL SECURITY;
+
+CREATE TABLE IF NOT EXISTS public.group_messages (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  group_id UUID NOT NULL REFERENCES public.groups(id) ON DELETE CASCADE,
+  sender_id UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+  client_msg_id TEXT NOT NULL,
+  ciphertext TEXT NOT NULL,
+  iv TEXT NOT NULL,
+  aad TEXT NOT NULL,
+  signature TEXT NOT NULL,
+  media_storage_path TEXT UNIQUE,
+  media_size_bytes BIGINT NOT NULL DEFAULT 0 CHECK (media_size_bytes >= 0),
+  is_edited BOOLEAN NOT NULL DEFAULT FALSE,
+  edited_at TIMESTAMPTZ,
+  reactions JSONB NOT NULL DEFAULT '{}'::jsonb,
+  deleted_for_users UUID[] NOT NULL DEFAULT '{}',
+  expires_at TIMESTAMPTZ NOT NULL DEFAULT (NOW() + INTERVAL '36 hours'),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT unique_group_client_msg UNIQUE (group_id, sender_id, client_msg_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_group_messages_created ON public.group_messages (group_id, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_group_messages_expires ON public.group_messages (expires_at) WHERE expires_at IS NOT NULL;
+ALTER TABLE public.group_messages ENABLE ROW LEVEL SECURITY;

@@ -91,9 +91,34 @@ export async function purgeExpiredData(force = false): Promise<{
       purgedConversations = staleIds.length;
     }
 
-    // 3. Clean expired sessions & bot announcements > 36h
+    // 3. Clean expired sessions, bot announcements & group messages > 36h
     await sb.from('sessions').delete().lte('expires_at', nowIso);
     await sb.from('bot_announcements').delete().lte('expires_at', nowIso);
+    try {
+      const { data: expiredGroupMsgs } = await sb
+        .from('group_messages')
+        .select('id, media_storage_path')
+        .or(`expires_at.lte.${nowIso},created_at.lte.${cutoffIso}`)
+        .limit(500);
+      if (expiredGroupMsgs && expiredGroupMsgs.length > 0) {
+        const gBlobs = expiredGroupMsgs
+          .map((m) => m.media_storage_path)
+          .filter((p): p is string => Boolean(p));
+        if (gBlobs.length > 0) {
+          await sb.storage.from('encrypted-media').remove(gBlobs);
+        }
+        await sb
+          .from('group_messages')
+          .delete()
+          .in(
+            'id',
+            expiredGroupMsgs.map((m) => m.id)
+          );
+        purgedMessages += expiredGroupMsgs.length;
+      }
+    } catch {
+      // group_messages table may not be migrated yet
+    }
 
     globalRetention.__lastPurgeStats = {
       purgedMessages,
@@ -138,6 +163,16 @@ export async function purgeExpiredData(force = false): Promise<{
   db.bot_announcements = db.bot_announcements.filter(
     (a) => new Date(a.expires_at).getTime() > nowMs
   );
+  db.group_messages = db.group_messages.filter((m) => {
+    const expMs = m.expires_at ? new Date(m.expires_at).getTime() : new Date(m.created_at).getTime() + MAX_RETENTION_MS;
+    const createdMs = new Date(m.created_at).getTime();
+    if (expMs <= nowMs || createdMs <= cutoffMs) {
+      purgedMessages += 1;
+      if (m.media_storage_path) db.blobs.delete(m.media_storage_path);
+      return false;
+    }
+    return true;
+  });
 
   globalRetention.__lastPurgeStats = {
     purgedMessages,
