@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import { createPortal } from 'react-dom';
+import { motion } from 'framer-motion';
 import {
   Check,
   CheckCheck,
@@ -191,7 +192,11 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
   const currentUserId = useAppStore((s) => s.user?.id);
   const pushToast = useAppStore((s) => s.pushToast);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [menuBelow, setMenuBelow] = useState(false);
+  const [menuPos, setMenuPos] = useState<{ top: number; left: number; alignRight: boolean }>({
+    top: 120,
+    left: 24,
+    alignRight: false,
+  });
   const [mediaUrl, setMediaUrl] = useState<string | null>(null);
   const [mediaLoading, setMediaLoading] = useState(false);
   const [audioPlaying, setAudioPlaying] = useState(false);
@@ -199,15 +204,21 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
   const [audioCurrentSec, setAudioCurrentSec] = useState(0);
   const [playbackRate, setPlaybackRate] = useState<1 | 1.5 | 2>(1);
   const bubbleRef = useRef<HTMLDivElement | null>(null);
+  const menuPortalRef = useRef<HTMLDivElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const openedByLongPressAtRef = useRef<number>(0);
   const [swipeX, setSwipeX] = useState(0);
   const isBotMsg = message.senderId === 'outpostchat-bot';
 
   useEffect(() => {
     if (!menuOpen) return;
     const closeOnOutside = (e: MouseEvent | TouchEvent) => {
-      if (bubbleRef.current && !bubbleRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      const inBubble = bubbleRef.current?.contains(target);
+      const inMenu = menuPortalRef.current?.contains(target);
+      if (!inBubble && !inMenu) {
         setMenuOpen(false);
       }
     };
@@ -349,13 +360,24 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
     if (audioRef.current) audioRef.current.playbackRate = next;
   };
 
-  const openContextMenuSmart = () => {
+  const openContextMenuSmart = (forceOpen = false) => {
     if (isBotMsg) return;
-    if (bubbleRef.current) {
+    if (bubbleRef.current && typeof window !== 'undefined') {
       const rect = bubbleRef.current.getBoundingClientRect();
-      setMenuBelow(rect.top < 270);
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const menuW = 300;
+      const estMenuH = 420;
+
+      // Keep floating reaction bar + menu cleanly inside viewport
+      const clampedTop = Math.max(56, Math.min(rect.top - 48, vh - estMenuH - 20));
+      const clampedLeft = isOwn
+        ? Math.max(12, Math.min(rect.right - menuW, vw - menuW - 12))
+        : Math.max(12, Math.min(rect.left, vw - menuW - 12));
+
+      setMenuPos({ top: clampedTop, left: clampedLeft, alignRight: isOwn });
     }
-    setMenuOpen((v) => !v);
+    setMenuOpen((v) => (forceOpen ? true : !v));
   };
 
   const handleCopyText = () => {
@@ -433,9 +455,9 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
           onReply(message);
           setMenuOpen(false);
         }}
-        className="w-full flex items-center gap-2.5 px-3 py-2 sm:py-1.5 rounded-lg text-[13px] sm:text-xs font-medium hover:bg-[var(--tg-surface)] active:bg-[var(--tg-surface)] cursor-pointer"
+        className="w-full flex items-center gap-3.5 px-3.5 py-2.5 rounded-xl text-[14.5px] font-medium hover:bg-[var(--tg-surface)] active:bg-[var(--tg-surface)] cursor-pointer transition"
       >
-        <CornerUpLeft className="w-3.5 h-3.5 text-[var(--tg-accent)]" /> Reply
+        <CornerUpLeft className="w-[18px] h-[18px] text-[var(--tg-muted)]" /> Reply
       </button>
       {payload?.text && (
         <button
@@ -444,9 +466,9 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
             handleCopyText();
             setMenuOpen(false);
           }}
-          className="w-full flex items-center gap-2.5 px-3 py-2 sm:py-1.5 rounded-lg text-[13px] sm:text-xs font-medium hover:bg-[var(--tg-surface)] active:bg-[var(--tg-surface)] cursor-pointer"
+          className="w-full flex items-center gap-3.5 px-3.5 py-2.5 rounded-xl text-[14.5px] font-medium hover:bg-[var(--tg-surface)] active:bg-[var(--tg-surface)] cursor-pointer transition"
         >
-          <Copy className="w-3.5 h-3.5 text-[var(--tg-muted)]" /> Copy Text
+          <Copy className="w-[18px] h-[18px] text-[var(--tg-muted)]" /> Copy
         </button>
       )}
       <button
@@ -455,9 +477,9 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
           onForward(message);
           setMenuOpen(false);
         }}
-        className="w-full flex items-center gap-2.5 px-3 py-2 sm:py-1.5 rounded-lg text-[13px] sm:text-xs font-medium hover:bg-[var(--tg-surface)] active:bg-[var(--tg-surface)] cursor-pointer"
+        className="w-full flex items-center gap-3.5 px-3.5 py-2.5 rounded-xl text-[14.5px] font-medium hover:bg-[var(--tg-surface)] active:bg-[var(--tg-surface)] cursor-pointer transition"
       >
-        <Forward className="w-3.5 h-3.5 text-[var(--tg-muted)]" /> Forward
+        <Forward className="w-[18px] h-[18px] text-[var(--tg-muted)]" /> Forward
       </button>
       <button
         type="button"
@@ -465,9 +487,9 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
           onPin(message);
           setMenuOpen(false);
         }}
-        className="w-full flex items-center gap-2.5 px-3 py-2 sm:py-1.5 rounded-lg text-[13px] sm:text-xs font-medium hover:bg-[var(--tg-surface)] active:bg-[var(--tg-surface)] cursor-pointer"
+        className="w-full flex items-center gap-3.5 px-3.5 py-2.5 rounded-xl text-[14.5px] font-medium hover:bg-[var(--tg-surface)] active:bg-[var(--tg-surface)] cursor-pointer transition"
       >
-        <Pin className="w-3.5 h-3.5 text-[var(--tg-muted)]" /> Pin in Chat
+        <Pin className="w-[18px] h-[18px] text-[var(--tg-muted)]" /> Pin
       </button>
       {isOwn && payload?.kind === 'text' && (
         <button
@@ -476,9 +498,9 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
             onEdit(message);
             setMenuOpen(false);
           }}
-          className="w-full flex items-center gap-2.5 px-3 py-2 sm:py-1.5 rounded-lg text-[13px] sm:text-xs font-medium hover:bg-[var(--tg-surface)] active:bg-[var(--tg-surface)] cursor-pointer"
+          className="w-full flex items-center gap-3.5 px-3.5 py-2.5 rounded-xl text-[14.5px] font-medium hover:bg-[var(--tg-surface)] active:bg-[var(--tg-surface)] cursor-pointer transition"
         >
-          <Edit3 className="w-3.5 h-3.5 text-[var(--tg-muted)]" /> Edit
+          <Edit3 className="w-[18px] h-[18px] text-[var(--tg-muted)]" /> Edit
         </button>
       )}
       <div className="my-1 border-t border-[var(--tg-border)]" />
@@ -488,9 +510,9 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
           onDelete(message, 'me');
           setMenuOpen(false);
         }}
-        className="w-full flex items-center gap-2.5 px-3 py-2 sm:py-1.5 rounded-lg text-[13px] sm:text-xs font-medium hover:bg-[var(--tg-surface)] text-amber-500 dark:text-amber-400 cursor-pointer"
+        className="w-full flex items-center gap-3.5 px-3.5 py-2.5 rounded-xl text-[14.5px] font-medium hover:bg-[var(--tg-surface)] active:bg-[var(--tg-surface)] text-amber-500 dark:text-amber-400 cursor-pointer transition"
       >
-        <Trash2 className="w-3.5 h-3.5" /> Delete for Me
+        <Trash2 className="w-[18px] h-[18px]" /> Delete for Me
       </button>
       {isOwn && (
         <button
@@ -499,9 +521,9 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
             onDelete(message, 'everyone');
             setMenuOpen(false);
           }}
-          className="w-full flex items-center gap-2.5 px-3 py-2 sm:py-1.5 rounded-lg text-[13px] sm:text-xs font-medium hover:bg-rose-500/15 text-rose-500 dark:text-rose-400 cursor-pointer"
+          className="w-full flex items-center gap-3.5 px-3.5 py-2.5 rounded-xl text-[14.5px] font-medium hover:bg-rose-500/15 active:bg-rose-500/15 text-rose-500 dark:text-rose-400 cursor-pointer transition"
         >
-          <Trash2 className="w-3.5 h-3.5" /> Delete for Everyone
+          <Trash2 className="w-[18px] h-[18px]" /> Delete for Everyone
         </button>
       )}
     </>
@@ -514,17 +536,32 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
         if (isBotMsg) return;
         const t = e.touches[0];
         touchStartRef.current = { x: t.clientX, y: t.clientY };
+        if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
+        longPressTimerRef.current = window.setTimeout(() => {
+          openedByLongPressAtRef.current = Date.now();
+          openContextMenuSmart(true);
+        }, 380);
       }}
       onTouchMove={(e) => {
         if (isBotMsg || !touchStartRef.current) return;
         const t = e.touches[0];
         const dx = t.clientX - touchStartRef.current.x;
         const dy = Math.abs(t.clientY - touchStartRef.current.y);
+        if (Math.abs(dx) > 8 || dy > 8) {
+          if (longPressTimerRef.current) {
+            window.clearTimeout(longPressTimerRef.current);
+            longPressTimerRef.current = null;
+          }
+        }
         if (dx > 12 && dx > dy * 1.4) {
           setSwipeX(Math.min(60, dx));
         }
       }}
       onTouchEnd={() => {
+        if (longPressTimerRef.current) {
+          window.clearTimeout(longPressTimerRef.current);
+          longPressTimerRef.current = null;
+        }
         if (swipeX > 42 && !isBotMsg) {
           onReply(message);
         }
@@ -571,7 +608,7 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
             </button>
             <button
               type="button"
-              onClick={openContextMenuSmart}
+              onClick={() => openContextMenuSmart(false)}
               title="Reactions & More"
               className="p-1.5 rounded-full bg-[var(--tg-sidebar)]/95 border border-[var(--tg-border)] shadow-md text-[var(--tg-muted)] hover:text-[var(--tg-accent)] cursor-pointer transition"
             >
@@ -580,60 +617,26 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
           </div>
         )}
 
-        {/* Desktop Floating Context & Reaction Menu */}
-        <AnimatePresence>
-          {menuOpen && !isBotMsg && (
-            <motion.div
-              initial={{ opacity: 0, scale: 0.94, y: menuBelow ? -6 : 6 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.94, y: menuBelow ? -6 : 6 }}
-              transition={{ duration: 0.12 }}
-              onMouseLeave={() => setMenuOpen(false)}
-              className={`hidden sm:block absolute z-30 rounded-2xl bg-[var(--tg-sidebar)]/95 backdrop-blur-xl border border-[var(--tg-border)] shadow-[0_14px_40px_rgba(0,0,0,0.38)] p-1.5 min-w-[230px] ${
-                menuBelow ? 'top-full mt-1.5' : 'bottom-full mb-1.5'
-              } ${isOwn ? 'right-0' : 'left-0'}`}
-            >
-              <div className="flex items-center justify-between gap-1 px-1.5 py-1.5 mb-1 border-b border-[var(--tg-border)]">
-                {REACTION_EMOJIS.map((em) => (
-                  <button
-                    key={em}
-                    type="button"
-                    onClick={() => {
-                      onReact(message, em);
-                      setMenuOpen(false);
-                    }}
-                    className={`text-base hover:scale-125 active:scale-95 transition-transform cursor-pointer w-7 h-7 flex items-center justify-center rounded-full ${
-                      myReaction === em
-                        ? 'bg-[var(--tg-accent)]/25 ring-1 ring-[var(--tg-accent)]/50'
-                        : 'hover:bg-[var(--tg-surface)]'
-                    }`}
-                  >
-                    {em}
-                  </button>
-                ))}
-              </div>
-              {actionItems}
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        {/* Mobile Bottom Sheet Context + Reaction Bar (Never clipped!) */}
-        <AnimatePresence>
-          {menuOpen && !isBotMsg && (
+        {/* Telegram Floating Reaction Pill + Menu rendered via Portal (never clipped!) */}
+        {menuOpen &&
+          !isBotMsg &&
+          typeof document !== 'undefined' &&
+          createPortal(
             <div
               onClick={() => setMenuOpen(false)}
-              className="sm:hidden fixed inset-0 z-50 bg-black/50 backdrop-blur-[2px] flex items-end"
+              className="fixed inset-0 z-[90] bg-black/45 backdrop-blur-[4px]"
             >
               <motion.div
+                ref={menuPortalRef}
                 onClick={(e) => e.stopPropagation()}
-                initial={{ y: '100%' }}
-                animate={{ y: 0 }}
-                exit={{ y: '100%' }}
-                transition={{ type: 'spring', damping: 30, stiffness: 350 }}
-                className="w-full rounded-t-3xl bg-[var(--tg-sidebar)] border-t border-[var(--tg-border)] p-4 pb-safe shadow-2xl"
+                initial={{ opacity: 0, scale: 0.92, y: 6 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
+                style={{ top: menuPos.top, left: menuPos.left }}
+                className={`fixed flex flex-col ${menuPos.alignRight ? 'items-end' : 'items-start'}`}
               >
-                <div className="w-10 h-1 rounded-full bg-[var(--tg-muted)]/30 mx-auto mb-3" />
-                <div className="flex items-center justify-between gap-1 px-2 py-2 mb-3 rounded-2xl bg-[var(--tg-surface)]">
+                {/* Floating Reaction Pill */}
+                <div className="flex items-center gap-1 px-2 py-1.5 mb-2 rounded-full bg-[var(--tg-sidebar)] border border-[var(--tg-border)] shadow-[0_12px_32px_rgba(0,0,0,0.48)]">
                   {REACTION_EMOJIS.map((em) => (
                     <button
                       key={em}
@@ -642,31 +645,37 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
                         onReact(message, em);
                         setMenuOpen(false);
                       }}
-                      className={`text-xl active:scale-125 transition-transform cursor-pointer w-9 h-9 flex items-center justify-center rounded-full ${
+                      className={`text-[22px] leading-none hover:scale-125 active:scale-95 transition-transform cursor-pointer w-9 h-9 flex items-center justify-center rounded-full ${
                         myReaction === em
                           ? 'bg-[var(--tg-accent)]/25 ring-1 ring-[var(--tg-accent)]'
-                          : ''
+                          : 'hover:bg-[var(--tg-surface)]'
                       }`}
                     >
                       {em}
                     </button>
                   ))}
                 </div>
-                <div className="space-y-0.5">{actionItems}</div>
+
+                {/* Floating Telegram Action Menu Card */}
+                <div className="w-[230px] rounded-2xl bg-[var(--tg-sidebar)] text-[var(--tg-text)] border border-[var(--tg-border)] shadow-[0_18px_48px_rgba(0,0,0,0.52)] p-1.5">
+                  {actionItems}
+                </div>
               </motion.div>
-            </div>
+            </div>,
+            document.body
           )}
-        </AnimatePresence>
 
         {/* Authentic Telegram Grouped Bubble */}
         <div
           onClick={(e) => {
             if ((e.target as HTMLElement).closest('a, button, img, video')) return;
-            openContextMenuSmart();
+            if (Date.now() - openedByLongPressAtRef.current < 450) return;
+            openContextMenuSmart(false);
           }}
           onContextMenu={(e) => {
             e.preventDefault();
-            openContextMenuSmart();
+            openedByLongPressAtRef.current = Date.now();
+            openContextMenuSmart(true);
           }}
           className={`relative transition-colors ${
             isBorderless

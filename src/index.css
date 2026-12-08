@@ -81,8 +81,7 @@ button,
 }
 
 .tg-msg-row {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 62px;
+  contain: style;
 }
 
 .tg-scroll {
