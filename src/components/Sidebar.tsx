@@ -310,7 +310,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* ===================================================================== */}
       {/* DESKTOP TOP HEADER: Telegram Desktop / Web K Pill Search + Hamburger  */}
       {/* ===================================================================== */}
-      <div className="hidden md:flex h-[56px] px-3 items-center gap-2.5 bg-[var(--tg-header-desktop)] shrink-0">
+      <div className="hidden md:flex h-[56px] px-2.5 items-center gap-2 bg-[var(--tg-header-desktop)] shrink-0">
         {searchQuery ? (
           <button
             type="button"
@@ -336,7 +336,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
 
         <div
-          className={`flex-1 h-[38px] rounded-full px-3.5 flex items-center gap-2 transition-all border ${
+          className={`flex-1 min-w-0 h-[38px] rounded-full px-3 flex items-center gap-2 transition-all border ${
             desktopSearchFocused || searchQuery
               ? 'bg-[var(--tg-sidebar)] border-[var(--tg-accent)] shadow-[0_0_0_1px_var(--tg-accent)]'
               : 'bg-[var(--tg-surface)] border-transparent hover:bg-[var(--tg-surface-hover)]'
@@ -364,13 +364,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 setSearchQuery('');
                 desktopSearchRef.current?.focus();
               }}
-              className="p-0.5 rounded-full text-[var(--tg-muted)] hover:text-[var(--tg-text)] cursor-pointer"
+              className="p-0.5 rounded-full text-[var(--tg-muted)] hover:text-[var(--tg-text)] cursor-pointer shrink-0"
               aria-label="Clear search"
             >
               <X className="w-4 h-4" />
             </button>
           ) : (
-            <kbd className="hidden lg:inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium text-[var(--tg-muted)] bg-[var(--tg-sidebar)]/80 border border-[var(--tg-border)]">
+            <kbd className="hidden lg:inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium text-[var(--tg-muted)] bg-[var(--tg-sidebar)]/80 border border-[var(--tg-border)] shrink-0 whitespace-nowrap">
               Ctrl K
             </kbd>
           )}
