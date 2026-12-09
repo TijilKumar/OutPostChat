@@ -25,6 +25,9 @@ const patchMessageSchema = z.discriminatedUnion('action', [
     action: z.literal('status'),
     status: z.enum(['delivered', 'read']),
   }),
+  z.object({
+    action: z.literal('send_now'),
+  }),
 ]);
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
@@ -112,6 +115,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         if (parsed.data.action === 'status') {
           return res.status(200).json({ ok: true, status: 'delivered' });
         }
+        if (parsed.data.action === 'send_now') {
+          if (gMsg.sender_id !== auth.user.id) {
+            return res.status(403).json({ error: 'Only the sender can dispatch scheduled messages' });
+          }
+          const nowIso = new Date().toISOString();
+          await Promise.all([
+            sb.from('group_messages').update({ scheduled_for: null }).eq('id', messageId),
+            sb.from('groups').update({ last_message_at: nowIso }).eq('id', gMsg.group_id),
+          ]);
+          return res.status(200).json({ ok: true, scheduledFor: null });
+        }
       }
 
       const { data: conv } = await sb
@@ -160,6 +174,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         await sb.from('messages').update({ status: parsed.data.status }).eq('id', messageId);
         return res.status(200).json({ ok: true, status: parsed.data.status });
       }
+      if (parsed.data.action === 'send_now') {
+        if (msg.sender_id !== auth.user.id) {
+          return res.status(403).json({ error: 'Only the sender can dispatch scheduled messages' });
+        }
+        const nowIso = new Date().toISOString();
+        await Promise.all([
+          sb.from('messages').update({ scheduled_for: null }).eq('id', messageId),
+          sb.from('conversations').update({ last_message_at: nowIso }).eq('id', msg.conversation_id),
+        ]);
+        return res.status(200).json({ ok: true, scheduledFor: null });
+      }
     }
 
     // Sandbox
@@ -206,6 +231,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       if (parsed.data.action === 'status') {
         return res.status(200).json({ ok: true, status: 'delivered' });
       }
+      if (parsed.data.action === 'send_now') {
+        if (gMsg.sender_id !== auth.user.id) {
+          return res.status(403).json({ error: 'Only the sender can dispatch scheduled messages' });
+        }
+        gMsg.scheduled_for = null;
+        return res.status(200).json({ ok: true, scheduledFor: null });
+      }
       return res.status(400).json({ error: 'Unsupported action' });
     }
     const conv = db.conversations.find((c) => c.id === msg.conversation_id);
@@ -237,6 +269,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         msg.status = parsed.data.status;
       }
       return res.status(200).json({ ok: true, status: msg.status });
+    }
+    if (parsed.data.action === 'send_now') {
+      if (msg.sender_id !== auth.user.id) {
+        return res.status(403).json({ error: 'Only the sender can dispatch scheduled messages' });
+      }
+      msg.scheduled_for = null;
+      return res.status(200).json({ ok: true, scheduledFor: null });
     }
   }
 

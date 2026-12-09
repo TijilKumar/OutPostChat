@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom';
 import { motion } from 'framer-motion';
 import {
   BarChart2,
+  BellOff,
+  CalendarClock,
   Check,
   CheckCheck,
   CheckSquare,
@@ -11,9 +13,11 @@ import {
   CornerUpLeft,
   Download,
   Edit3,
+  Eye,
   FileText,
   Flame,
   Forward,
+  KeyRound,
   Lock,
   Pause,
   Pin,
@@ -25,6 +29,7 @@ import {
 import { apiFetch, fetchEncryptedMediaBytes } from '../lib/api';
 import { decryptMediaBytes } from '../lib/crypto';
 import { triggerHaptic } from '../lib/haptics';
+import { downloadOpkeyFile } from '../lib/recovery';
 import { REACTION_EMOJIS } from '../lib/stickers';
 import { useAppStore } from '../store/useAppStore';
 import type { ChatMessage } from '../types';
@@ -42,6 +47,7 @@ interface MessageBubbleProps {
   onToggleSelect?: (msg: ChatMessage) => void;
   onStartSelect?: (msg: ChatMessage) => void;
   onVotePoll?: (msg: ChatMessage, optionIndices: number[]) => void;
+  onDispatchScheduled?: (msg: ChatMessage) => void;
   onReply: (msg: ChatMessage) => void;
   onForward: (msg: ChatMessage) => void;
   onPin: (msg: ChatMessage) => void;
@@ -133,6 +139,118 @@ function renderTextWithMentions(
   return nodes;
 }
 
+const SpoilerSpan: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [revealed, setRevealed] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) window.clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  const toggleReveal = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    triggerHaptic('light');
+    if (timerRef.current) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    if (!revealed) {
+      setRevealed(true);
+      timerRef.current = window.setTimeout(() => {
+        setRevealed(false);
+        timerRef.current = null;
+      }, 10_000);
+    } else {
+      setRevealed(false);
+    }
+  };
+
+  return (
+    <span
+      role="button"
+      tabIndex={0}
+      onClick={toggleReveal}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          toggleReveal(e as unknown as React.MouseEvent);
+        }
+      }}
+      title={revealed ? 'Revealed (auto-hides in 10s — tap to hide)' : 'Tap to reveal spoiler'}
+      className={
+        revealed
+          ? 'inline rounded px-1 py-0.5 bg-white/12 dark:bg-black/25 cursor-pointer transition-colors'
+          : 'tg-spoiler-hidden'
+      }
+    >
+      {children}
+    </span>
+  );
+};
+
+function renderInlineFormatting(
+  chunk: string,
+  keyPrefix: string,
+  mentionClass: string,
+  onMentionClick?: (username: string) => void
+): React.ReactNode {
+  const tokenRegex = /(```[\s\S]+?```|\|\|.+?\|\||\*\*.+?\*\*|\*[^*\n]+?\*|`[^`\n]+?`)/g;
+  const parts = chunk.split(tokenRegex);
+  return parts.map((segment, idx) => {
+    const k = `${keyPrefix}-fmt-${idx}`;
+    if (!segment) return null;
+    if (segment.startsWith('```') && segment.endsWith('```') && segment.length > 6) {
+      const codeBody = segment.slice(3, -3).replace(/^\n/, '');
+      return (
+        <pre
+          key={k}
+          className="my-1.5 p-2.5 rounded-xl bg-black/25 dark:bg-black/45 border border-white/10 font-mono text-[12px] leading-relaxed overflow-x-auto select-text"
+        >
+          <code>{codeBody}</code>
+        </pre>
+      );
+    }
+    if (segment.startsWith('||') && segment.endsWith('||') && segment.length > 4) {
+      return (
+        <SpoilerSpan key={k}>
+          {renderTextWithMentions(segment.slice(2, -2), k, mentionClass, onMentionClick)}
+        </SpoilerSpan>
+      );
+    }
+    if (segment.startsWith('**') && segment.endsWith('**') && segment.length > 4) {
+      return (
+        <strong key={k} className="font-bold">
+          {renderTextWithMentions(segment.slice(2, -2), k, mentionClass, onMentionClick)}
+        </strong>
+      );
+    }
+    if (segment.startsWith('*') && segment.endsWith('*') && segment.length > 2) {
+      return (
+        <em key={k} className="italic">
+          {renderTextWithMentions(segment.slice(1, -1), k, mentionClass, onMentionClick)}
+        </em>
+      );
+    }
+    if (segment.startsWith('`') && segment.endsWith('`') && segment.length > 2) {
+      return (
+        <code
+          key={k}
+          className="px-1.5 py-0.5 rounded bg-black/15 dark:bg-black/35 font-mono text-[12.5px] select-text"
+        >
+          {segment.slice(1, -1)}
+        </code>
+      );
+    }
+    return (
+      <React.Fragment key={k}>
+        {renderTextWithMentions(segment, k, mentionClass, onMentionClick)}
+      </React.Fragment>
+    );
+  });
+}
+
 export function renderSafeText(
   text: string,
   options?: { isOwn?: boolean; onMentionClick?: (username: string) => void }
@@ -166,7 +284,7 @@ export function renderSafeText(
     }
     return (
       <React.Fragment key={idx}>
-        {renderTextWithMentions(part, `p${idx}`, mentionClass, options?.onMentionClick)}
+        {renderInlineFormatting(part, `p${idx}`, mentionClass, options?.onMentionClick)}
       </React.Fragment>
     );
   });
@@ -211,6 +329,7 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
   onToggleSelect,
   onStartSelect,
   onVotePoll,
+  onDispatchScheduled,
   onReply,
   onForward,
   onPin,
@@ -244,6 +363,8 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
   const openedByLongPressAtRef = useRef<number>(0);
   const swipeHapticFiredRef = useRef<boolean>(false);
   const [swipeX, setSwipeX] = useState(0);
+  const [recoveryVisible, setRecoveryVisible] = useState(false);
+  const [recoveryCopied, setRecoveryCopied] = useState(false);
   const isBotMsg = message.senderId === 'outpostchat-bot';
 
   useEffect(() => {
@@ -517,6 +638,11 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
       {payload?.viewOnce && (
         <span title="View-Once" className="text-amber-500 dark:text-amber-400 inline-flex items-center">
           <Flame className="w-2.5 h-2.5" />
+        </span>
+      )}
+      {(message.isSilent || payload?.silent) && (
+        <span title="Sent without sound" className="opacity-75 inline-flex items-center">
+          <BellOff className="w-2.5 h-2.5" />
         </span>
       )}
       {message.expiresAt && !payload?.viewOnce && (
@@ -1162,6 +1288,34 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
                 );
               })()}
 
+              {/* Pending Scheduled Banner (visible only to sender until scheduled time) */}
+              {message.scheduledFor && new Date(message.scheduledFor).getTime() > Date.now() && (
+                <div className="mb-1.5 px-2.5 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-between gap-2 text-[11px] text-amber-300">
+                  <span className="inline-flex items-center gap-1 font-medium">
+                    <CalendarClock className="w-3.5 h-3.5 shrink-0" />
+                    Scheduled: {new Date(message.scheduledFor).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {onDispatchScheduled && (
+                      <button
+                        type="button"
+                        onClick={() => onDispatchScheduled(message)}
+                        className="px-2 py-0.5 rounded bg-[var(--tg-accent)] text-white text-[10px] font-bold cursor-pointer"
+                      >
+                        Send Now
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onDelete(message, 'everyone')}
+                      className="px-2 py-0.5 rounded bg-rose-500/25 text-rose-300 text-[10px] font-bold cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Text Message with Telegram Inline Timestamp */}
               {payload.text && (
                 <div className="text-[14.5px] leading-[1.38] whitespace-pre-wrap break-words after:content-[''] after:block after:clear-both">
@@ -1177,15 +1331,81 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
                   ) : (
                     renderSafeText(payload.text, { isOwn, onMentionClick })
                   )}
-                  {isPureText && (
+                  {isPureText && !payload.recoveryKit && (
                     <span className="float-right ml-2.5 mt-1">{metaBadge}</span>
                   )}
+                </div>
+              )}
+
+              {/* Personal Zero-Knowledge Recovery Kit (Bot Card) */}
+              {payload.kind === 'recovery' && payload.recoveryKit && (
+                <div className="mt-2.5 p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-amber-400 flex items-center gap-1.5">
+                      <KeyRound className="w-3.5 h-3.5" /> 12-Word Recovery Phrase
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setRecoveryVisible((v) => !v)}
+                      className="px-2 py-0.5 rounded-lg bg-[var(--tg-surface)] text-[10.5px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Eye className="w-3 h-3" /> {recoveryVisible ? 'Hide' : 'Reveal'}
+                    </button>
+                  </div>
+
+                  {recoveryVisible ? (
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {payload.recoveryKit.phrase.split(' ').map((word, idx) => (
+                        <div
+                          key={idx}
+                          className="px-2 py-1 rounded-lg bg-[var(--tg-sidebar)] border border-[var(--tg-border)] text-[11px] font-mono truncate"
+                        >
+                          <span className="opacity-55 mr-1">{idx + 1}.</span>
+                          {word}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setRecoveryVisible(true)}
+                      className="w-full py-2.5 rounded-xl bg-black/25 hover:bg-black/35 text-[11.5px] font-semibold text-amber-200 cursor-pointer transition"
+                    >
+                      Tap to reveal your 12-word recovery phrase
+                    </button>
+                  )}
+
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard.writeText(payload.recoveryKit!.phrase);
+                        setRecoveryCopied(true);
+                        window.setTimeout(() => setRecoveryCopied(false), 2000);
+                      }}
+                      className="flex-1 py-1.5 rounded-xl bg-[var(--tg-surface)] hover:bg-[var(--tg-surface-hover)] text-[11px] font-semibold cursor-pointer"
+                    >
+                      {recoveryCopied ? 'Copied!' : 'Copy Phrase'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadOpkeyFile(
+                          payload.recoveryKit!.username,
+                          payload.recoveryKit!.opkeyContent
+                        )
+                      }
+                      className="flex-1 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-black text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <Download className="w-3 h-3" /> Download .opkey
+                    </button>
+                  </div>
                 </div>
               )}
             </>
           )}
 
-          {!isPureText && (
+          {(!isPureText || Boolean(payload.recoveryKit)) && (
             <div className={`flex justify-end mt-1 ${isBorderless ? 'ml-auto w-fit' : ''}`}>
               {metaBadge}
             </div>

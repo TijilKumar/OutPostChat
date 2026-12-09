@@ -16,6 +16,7 @@ import {
   useScreenPrivacy,
 } from './hooks/useScreenPrivacy';
 import { apiFetch } from './lib/api';
+import { createRecoveryMaterial, downloadOpkeyFile } from './lib/recovery';
 import {
   notifyAndroidAppReady,
   syncAndroidSystemBars,
@@ -62,6 +63,8 @@ export function App() {
   const activeView = useAppStore((s) => s.activeView);
   const theme = useAppStore((s) => s.theme);
   const systemState = useAppStore((s) => s.systemState);
+  const pendingRecoveryKit = useAppStore((s) => s.pendingRecoveryKit);
+  const setPendingRecoveryKit = useAppStore((s) => s.setPendingRecoveryKit);
 
   const setAuthUser = useAppStore((s) => s.setAuthUser);
   const setAuthChecked = useAppStore((s) => s.setAuthChecked);
@@ -89,6 +92,8 @@ export function App() {
 
   const [profileOpen, setProfileOpen] = useState(false);
   const [privacyOpen, setPrivacyOpen] = useState(false);
+  const [recoveryConfirmed, setRecoveryConfirmed] = useState(false);
+  const [recoveryCopied, setRecoveryCopied] = useState(false);
   const [pendingJoin, setPendingJoin] = useState<{ token: string; rawKey: string | null } | null>(
     () => {
       try {
@@ -287,6 +292,54 @@ export function App() {
 
     void ensureLocalPrekeysPublished(user.id, privateKeys.signingPrivateKey);
 
+    // Ensure existing logged-in users automatically receive their personal Zero-Knowledge
+    // 12-word recovery phrase + .opkey backup via the Official OutPostChat Bot locally.
+    const recoveryStorageKey = `outpost_recovery_kit_v1:${user.id}`;
+    let localRecoveryKit: {
+      phrase: string;
+      opkeyContent: string;
+      username: string;
+      createdAt: string;
+    } | null = null;
+    try {
+      const savedKit = window.localStorage.getItem(recoveryStorageKey);
+      if (savedKit) {
+        localRecoveryKit = JSON.parse(savedKit);
+      }
+    } catch {
+      // Ignore storage read failure
+    }
+
+    if (!user.hasRecoverySetup && !localRecoveryKit) {
+      try {
+        const mat = await createRecoveryMaterial(user.username, privateKeys);
+        await apiFetch('/api/auth/recovery', {
+          method: 'POST',
+          body: JSON.stringify({
+            action: 'setup',
+            recoverySrpSalt: mat.recoverySrpSalt,
+            recoverySrpVerifier: mat.recoverySrpVerifier,
+            recoveryEncryptedKeys: mat.recoveryEncryptedKeys,
+            recoveryKeySalt: mat.recoveryKeySalt,
+          }),
+        });
+        localRecoveryKit = {
+          phrase: mat.phrase,
+          opkeyContent: mat.opkeyContent,
+          username: user.username,
+          createdAt: mat.createdAt,
+        };
+        try {
+          window.localStorage.setItem(recoveryStorageKey, JSON.stringify(localRecoveryKit));
+        } catch {
+          // Ignore quota error
+        }
+        setAuthUser({ ...user, hasRecoverySetup: true });
+      } catch {
+        // Non-fatal if recovery SQL migration hasn't run yet
+      }
+    }
+
     try {
       const [convRes, botRes] = await Promise.all([
         apiFetch<{ conversations: ConversationSummary[] }>('/api/conversations'),
@@ -323,6 +376,32 @@ export function App() {
           sentAt: new Date(a.createdAt).getTime(),
         },
       }));
+
+      if (localRecoveryKit) {
+        const recId = `outpost-recovery-${user.id}`;
+        botMsgs.push({
+          id: recId,
+          conversationId: 'outpostchat-bot',
+          senderId: 'outpostchat-bot',
+          clientMsgId: recId,
+          ciphertext: '',
+          iv: '',
+          aad: '',
+          signature: '',
+          isEdited: false,
+          status: 'delivered',
+          reactions: {},
+          createdAt: localRecoveryKit.createdAt,
+          signatureValid: true,
+          decrypted: {
+            kind: 'recovery',
+            text:
+              'Your Personal Zero-Knowledge Recovery Kit\n\nOutPostChat never stores your password or private keys on any server — meaning nobody (not even @blaze or our admins) can reset your password if you forget it.\n\nWrite down this 12-word recovery phrase offline or download your .opkey backup file once. Keep it strictly private: anyone with these 12 words can unlock your vault and set a new password.',
+            recoveryKit: localRecoveryKit,
+            sentAt: new Date(localRecoveryKit.createdAt).getTime(),
+          },
+        });
+      }
 
       setMessages('outpostchat-bot', botMsgs);
 
@@ -701,6 +780,83 @@ export function App() {
       )}
 
       {/* Modals & Encrypted Voice Call UI */}
+      {pendingRecoveryKit && (
+        <div className="fixed inset-0 z-[95] bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-[28px] bg-[var(--tg-sidebar)] border border-amber-500/35 shadow-2xl p-6 space-y-4">
+            <div className="text-center space-y-1.5">
+              <div className="w-12 h-12 rounded-2xl bg-amber-500/15 text-amber-400 flex items-center justify-center mx-auto font-bold text-lg">
+                🔐
+              </div>
+              <h2 className="text-lg font-bold">Save Your One-Time Recovery Kit</h2>
+              <p className="text-xs text-[var(--tg-muted)] leading-relaxed">
+                OutPostChat is 100% Zero-Knowledge. If you forget your password,{' '}
+                <strong className="text-[var(--tg-text)]">this 12-word phrase or .opkey file</strong>{' '}
+                is the ONLY way to recover your account and encryption keys.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 p-3 rounded-2xl bg-[var(--tg-surface)] border border-[var(--tg-border)]">
+              {pendingRecoveryKit.phrase.split(' ').map((word, idx) => (
+                <div
+                  key={idx}
+                  className="px-2 py-1.5 rounded-lg bg-[var(--tg-sidebar)] border border-[var(--tg-border)] text-xs font-mono flex items-center gap-1.5"
+                >
+                  <span className="text-[10px] text-[var(--tg-muted)] select-none">{idx + 1}.</span>
+                  <span className="font-semibold text-[var(--tg-text)]">{word}</span>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard.writeText(pendingRecoveryKit.phrase);
+                  setRecoveryCopied(true);
+                  window.setTimeout(() => setRecoveryCopied(false), 2000);
+                }}
+                className="flex-1 py-2.5 rounded-xl bg-[var(--tg-surface)] hover:bg-[var(--tg-surface-hover)] border border-[var(--tg-border)] text-xs font-semibold cursor-pointer"
+              >
+                {recoveryCopied ? 'Copied!' : 'Copy 12 Words'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  downloadOpkeyFile(pendingRecoveryKit.username, pendingRecoveryKit.opkeyContent);
+                  setRecoveryConfirmed(true);
+                }}
+                className="flex-1 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-black text-xs font-bold cursor-pointer"
+              >
+                Download .opkey
+              </button>
+            </div>
+
+            <label className="flex items-start gap-2.5 text-xs text-[var(--tg-muted)] cursor-pointer select-none pt-1">
+              <input
+                type="checkbox"
+                checked={recoveryConfirmed}
+                onChange={(e) => setRecoveryConfirmed(e.target.checked)}
+                className="mt-0.5 accent-[var(--tg-accent)] cursor-pointer"
+              />
+              <span>
+                I have downloaded my <span className="font-mono">.opkey</span> file or safely saved these 12 words offline.
+              </span>
+            </label>
+
+            <button
+              type="button"
+              disabled={!recoveryConfirmed}
+              onClick={() => {
+                setPendingRecoveryKit(null);
+                setRecoveryConfirmed(false);
+              }}
+              className="w-full py-2.5 rounded-xl bg-[var(--tg-accent)] hover:bg-[var(--tg-accent-hover)] disabled:opacity-45 text-white text-xs font-bold cursor-pointer transition"
+            >
+              Continue to Encrypted Chats
+            </button>
+          </div>
+        </div>
+      )}
       {profileOpen && <ProfileModal onClose={() => setProfileOpen(false)} />}
       {privacyOpen && <PrivacySettingsModal onClose={() => setPrivacyOpen(false)} />}
       {pendingJoin && (

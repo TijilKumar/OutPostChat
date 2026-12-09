@@ -18,6 +18,8 @@ const sendMessageSchema = z
     signature: z.string().min(40).max(200),
     mediaStoragePath: z.string().max(300).nullable().optional(),
     mediaSizeBytes: z.number().int().min(0).max(26_214_400).optional(),
+    silent: z.boolean().optional(),
+    scheduledFor: z.string().datetime().optional(),
   })
   .strict();
 
@@ -72,8 +74,22 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           .limit(200);
 
         if (gErr) return res.status(500).json({ error: 'Failed to fetch group messages' });
+        const dueIds: string[] = [];
+        const visibleGroups = (gRows ?? []).filter((m) => {
+          const sf = (m as { scheduled_for?: string | null }).scheduled_for;
+          if (!sf) return true;
+          if (new Date(sf).getTime() <= Date.now()) {
+            dueIds.push(m.id);
+            return true;
+          }
+          return m.sender_id === auth.user.id;
+        });
+        if (dueIds.length > 0) {
+          void sb.from('group_messages').update({ scheduled_for: null }).in('id', dueIds);
+          void sb.from('groups').update({ last_message_at: nowIso }).eq('id', conversationId);
+        }
         return res.status(200).json({
-          messages: (gRows ?? []).map((m) => ({
+          messages: visibleGroups.map((m) => ({
             id: m.id,
             conversationId: m.group_id,
             senderId: m.sender_id,
@@ -86,6 +102,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             mediaSizeBytes: Number(m.media_size_bytes ?? 0),
             isEdited: m.is_edited,
             editedAt: m.edited_at,
+            isSilent: Boolean((m as { is_silent?: boolean }).is_silent),
+            scheduledFor:
+              dueIds.includes(m.id) ? null : ((m as { scheduled_for?: string | null }).scheduled_for ?? null),
             status: 'delivered',
             reactions: m.reactions ?? {},
             expiresAt: m.expires_at,
@@ -112,8 +131,23 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
       if (error) return res.status(500).json({ error: 'Failed to fetch messages' });
 
+      const dueDmIds: string[] = [];
+      const visibleRows = (rows ?? []).filter((m) => {
+        const sf = (m as { scheduled_for?: string | null }).scheduled_for;
+        if (!sf) return true;
+        if (new Date(sf).getTime() <= Date.now()) {
+          dueDmIds.push(m.id);
+          return true;
+        }
+        return m.sender_id === auth.user.id;
+      });
+      if (dueDmIds.length > 0) {
+        void sb.from('messages').update({ scheduled_for: null }).in('id', dueDmIds);
+        void sb.from('conversations').update({ last_message_at: nowIso }).eq('id', conversationId);
+      }
+
       return res.status(200).json({
-        messages: (rows ?? []).map((m) => ({
+        messages: visibleRows.map((m) => ({
           id: m.id,
           conversationId: m.conversation_id,
           senderId: m.sender_id,
@@ -126,6 +160,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           mediaSizeBytes: Number(m.media_size_bytes ?? 0),
           isEdited: m.is_edited,
           editedAt: m.edited_at,
+          isSilent: Boolean((m as { is_silent?: boolean }).is_silent),
+          scheduledFor:
+            dueDmIds.includes(m.id) ? null : ((m as { scheduled_for?: string | null }).scheduled_for ?? null),
           status: m.status,
           reactions: m.reactions ?? {},
           expiresAt: m.expires_at,
@@ -149,7 +186,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         (m) => !m.expires_at || new Date(m.expires_at).getTime() > nowMs
       );
       const gMsgs = db.group_messages
-        .filter((m) => m.group_id === conversationId && !m.deleted_for_users.includes(auth.user.id))
+        .filter((m) => {
+          if (m.group_id !== conversationId || m.deleted_for_users.includes(auth.user.id)) {
+            return false;
+          }
+          if (m.scheduled_for && new Date(m.scheduled_for).getTime() <= nowMs) {
+            m.scheduled_for = null;
+          }
+          return !m.scheduled_for || m.sender_id === auth.user.id;
+        })
         .map((m) => ({
           id: m.id,
           conversationId: m.group_id,
@@ -163,6 +208,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           mediaSizeBytes: m.media_size_bytes,
           isEdited: m.is_edited,
           editedAt: m.edited_at,
+          isSilent: Boolean(m.is_silent),
+          scheduledFor: m.scheduled_for ?? null,
           status: 'delivered' as const,
           reactions: m.reactions,
           expiresAt: m.expires_at,
@@ -174,7 +221,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     db.messages = db.messages.filter((m) => !m.expires_at || new Date(m.expires_at).getTime() > nowMs);
 
     const msgs = db.messages
-      .filter((m) => m.conversation_id === conversationId && !m.deleted_for_users.includes(auth.user.id))
+      .filter((m) => {
+        if (m.conversation_id !== conversationId || m.deleted_for_users.includes(auth.user.id)) {
+          return false;
+        }
+        if (m.scheduled_for && new Date(m.scheduled_for).getTime() <= nowMs) {
+          m.scheduled_for = null;
+        }
+        return !m.scheduled_for || m.sender_id === auth.user.id;
+      })
       .map((m) => ({
         id: m.id,
         conversationId: m.conversation_id,
@@ -188,6 +243,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         mediaSizeBytes: m.media_size_bytes,
         isEdited: m.is_edited,
         editedAt: m.edited_at,
+        isSilent: Boolean(m.is_silent),
+        scheduledFor: m.scheduled_for ?? null,
         status: m.status,
         reactions: m.reactions,
         expiresAt: m.expires_at,
@@ -231,6 +288,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     const msgId = crypto.randomUUID();
     const now = new Date();
+    const isSilent = Boolean(body.silent);
+    let scheduledForIso: string | null = null;
+    if (body.scheduledFor) {
+      const targetMs = new Date(body.scheduledFor).getTime();
+      const maxScheduleMs = now.getTime() + 7 * 24 * 60 * 60 * 1000;
+      if (Number.isNaN(targetMs) || targetMs > maxScheduleMs) {
+        return res.status(400).json({ error: 'Scheduled time must be within the next 7 days' });
+      }
+      if (targetMs > now.getTime() + 5_000) {
+        scheduledForIso = new Date(targetMs).toISOString();
+      }
+    }
+    const expiryAnchor = scheduledForIso ? new Date(scheduledForIso) : now;
     let mediaBytes = 0;
 
     if (isSupabaseConfigured()) {
@@ -284,36 +354,52 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           return res.status(404).json({ error: 'Conversation not found' });
         }
 
-        const expiresAt = computeMessageExpiry(now, grp.disappearing_seconds);
-        const { data: gInserted, error: gErr } = await sb
+        const expiresAt = computeMessageExpiry(expiryAnchor, grp.disappearing_seconds);
+        const baseGroupInsert = {
+          id: msgId,
+          group_id: body.conversationId,
+          sender_id: auth.user.id,
+          client_msg_id: body.clientMsgId,
+          ciphertext: body.ciphertext,
+          iv: body.iv,
+          aad: body.aad,
+          signature: body.signature,
+          media_storage_path: body.mediaStoragePath ?? null,
+          media_size_bytes: mediaBytes,
+          expires_at: expiresAt,
+          created_at: now.toISOString(),
+        };
+        let { data: gInserted, error: gErr } = await sb
           .from('group_messages')
-          .insert({
-            id: msgId,
-            group_id: body.conversationId,
-            sender_id: auth.user.id,
-            client_msg_id: body.clientMsgId,
-            ciphertext: body.ciphertext,
-            iv: body.iv,
-            aad: body.aad,
-            signature: body.signature,
-            media_storage_path: body.mediaStoragePath ?? null,
-            media_size_bytes: mediaBytes,
-            expires_at: expiresAt,
-            created_at: now.toISOString(),
-          })
+          .insert(
+            (isSilent || scheduledForIso
+              ? { ...baseGroupInsert, is_silent: isSilent, scheduled_for: scheduledForIso }
+              : baseGroupInsert) as never
+          )
           .select('*')
           .single();
+
+        if ((gErr || !gInserted) && (isSilent || scheduledForIso)) {
+          ({ data: gInserted, error: gErr } = await sb
+            .from('group_messages')
+            .insert(baseGroupInsert)
+            .select('*')
+            .single());
+        }
 
         if (gErr || !gInserted) {
           return res.status(500).json({ error: 'Failed to persist group message' });
         }
 
-        const grpUpdates: Array<PromiseLike<unknown>> = [
-          sb
-            .from('groups')
-            .update({ last_message_at: now.toISOString() })
-            .eq('id', body.conversationId),
-        ];
+        const grpUpdates: Array<PromiseLike<unknown>> = [];
+        if (!scheduledForIso) {
+          grpUpdates.push(
+            sb
+              .from('groups')
+              .update({ last_message_at: now.toISOString() })
+              .eq('id', body.conversationId)
+          );
+        }
         if (mediaBytes > 0) {
           grpUpdates.push(
             sb
@@ -322,7 +408,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
               .eq('id', auth.user.id)
           );
         }
-        await Promise.all(grpUpdates);
+        if (grpUpdates.length > 0) await Promise.all(grpUpdates);
 
         return res.status(201).json({
           message: {
@@ -338,6 +424,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             mediaSizeBytes: Number(gInserted.media_size_bytes ?? 0),
             isEdited: gInserted.is_edited,
             editedAt: gInserted.edited_at,
+            isSilent: Boolean((gInserted as { is_silent?: boolean }).is_silent),
+            scheduledFor: (gInserted as { scheduled_for?: string | null }).scheduled_for ?? null,
             status: 'delivered',
             reactions: gInserted.reactions ?? {},
             expiresAt: gInserted.expires_at,
@@ -356,37 +444,53 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         });
       }
 
-      const expiresAt = computeMessageExpiry(now, conv.disappearing_seconds);
+      const expiresAt = computeMessageExpiry(expiryAnchor, conv.disappearing_seconds);
+      const baseDmInsert = {
+        id: msgId,
+        conversation_id: body.conversationId,
+        sender_id: auth.user.id,
+        client_msg_id: body.clientMsgId,
+        ciphertext: body.ciphertext,
+        iv: body.iv,
+        aad: body.aad,
+        signature: body.signature,
+        media_storage_path: body.mediaStoragePath ?? null,
+        media_size_bytes: mediaBytes,
+        expires_at: expiresAt,
+        created_at: now.toISOString(),
+      };
 
-      const { data: inserted, error } = await sb
+      let { data: inserted, error } = await sb
         .from('messages')
-        .insert({
-          id: msgId,
-          conversation_id: body.conversationId,
-          sender_id: auth.user.id,
-          client_msg_id: body.clientMsgId,
-          ciphertext: body.ciphertext,
-          iv: body.iv,
-          aad: body.aad,
-          signature: body.signature,
-          media_storage_path: body.mediaStoragePath ?? null,
-          media_size_bytes: mediaBytes,
-          expires_at: expiresAt,
-          created_at: now.toISOString(),
-        })
+        .insert(
+          (isSilent || scheduledForIso
+            ? { ...baseDmInsert, is_silent: isSilent, scheduled_for: scheduledForIso }
+            : baseDmInsert) as never
+        )
         .select('*')
         .single();
+
+      if ((error || !inserted) && (isSilent || scheduledForIso)) {
+        ({ data: inserted, error } = await sb
+          .from('messages')
+          .insert(baseDmInsert)
+          .select('*')
+          .single());
+      }
 
       if (error || !inserted) {
         return res.status(500).json({ error: 'Failed to persist encrypted message' });
       }
 
-      const postUpdates: Array<PromiseLike<unknown>> = [
-        sb
-          .from('conversations')
-          .update({ last_message_at: now.toISOString() })
-          .eq('id', body.conversationId),
-      ];
+      const postUpdates: Array<PromiseLike<unknown>> = [];
+      if (!scheduledForIso) {
+        postUpdates.push(
+          sb
+            .from('conversations')
+            .update({ last_message_at: now.toISOString() })
+            .eq('id', body.conversationId)
+        );
+      }
 
       if (mediaBytes > 0) {
         postUpdates.push(
@@ -397,15 +501,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         );
       }
 
-      await Promise.all(postUpdates);
+      if (postUpdates.length > 0) await Promise.all(postUpdates);
 
-      const recipientId =
-        conv.participant_a === auth.user.id ? conv.participant_b : conv.participant_a;
-      void sendPrivacySafePush(recipientId, {
-        type: 'message',
-        senderDisplayName: auth.user.displayName,
-        conversationId: body.conversationId,
-      });
+      if (!scheduledForIso) {
+        const recipientId =
+          conv.participant_a === auth.user.id ? conv.participant_b : conv.participant_a;
+        void sendPrivacySafePush(recipientId, {
+          type: 'message',
+          senderDisplayName: auth.user.displayName,
+          conversationId: body.conversationId,
+          silent: isSilent,
+        });
+      }
 
       return res.status(201).json({
         message: {
@@ -421,6 +528,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           mediaSizeBytes: Number(inserted.media_size_bytes ?? 0),
           isEdited: inserted.is_edited,
           editedAt: inserted.edited_at,
+          isSilent: Boolean((inserted as { is_silent?: boolean }).is_silent),
+          scheduledFor: (inserted as { scheduled_for?: string | null }).scheduled_for ?? null,
           status: inserted.status,
           reactions: inserted.reactions ?? {},
           expiresAt: inserted.expires_at,
@@ -459,7 +568,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       if (!grp || !isGrpMember) {
         return res.status(404).json({ error: 'Conversation not found' });
       }
-      const expiresAt = computeMessageExpiry(now, grp.disappearing_seconds);
+      const expiresAt = computeMessageExpiry(expiryAnchor, grp.disappearing_seconds);
       const gRecord = {
         id: msgId,
         group_id: body.conversationId,
@@ -473,13 +582,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         media_size_bytes: mediaBytes,
         is_edited: false,
         edited_at: null,
+        is_silent: isSilent,
+        scheduled_for: scheduledForIso,
         reactions: {},
         deleted_for_users: [],
         expires_at: expiresAt,
         created_at: now.toISOString(),
       };
       db.group_messages.push(gRecord);
-      grp.last_message_at = now.toISOString();
+      if (!scheduledForIso) grp.last_message_at = now.toISOString();
       const senderRow = db.users.find((u) => u.id === auth.user.id);
       if (senderRow && mediaBytes > 0) senderRow.storage_bytes_used += mediaBytes;
       return res.status(201).json({
@@ -496,6 +607,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           mediaSizeBytes: gRecord.media_size_bytes,
           isEdited: gRecord.is_edited,
           editedAt: gRecord.edited_at,
+          isSilent: gRecord.is_silent,
+          scheduledFor: gRecord.scheduled_for,
           status: 'delivered' as const,
           reactions: gRecord.reactions,
           expiresAt: gRecord.expires_at,
@@ -513,7 +626,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       });
     }
 
-    const expiresAt = computeMessageExpiry(now, conv.disappearing_seconds);
+    const expiresAt = computeMessageExpiry(expiryAnchor, conv.disappearing_seconds);
 
     const record = {
       id: msgId,
@@ -528,6 +641,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       media_size_bytes: mediaBytes,
       is_edited: false,
       edited_at: null,
+      is_silent: isSilent,
+      scheduled_for: scheduledForIso,
       status: 'sent' as const,
       reactions: {},
       deleted_for_users: [],
@@ -535,17 +650,20 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       created_at: now.toISOString(),
     };
     db.messages.push(record);
-    conv.last_message_at = now.toISOString();
+    if (!scheduledForIso) conv.last_message_at = now.toISOString();
     const senderRow = db.users.find((u) => u.id === auth.user.id);
     if (senderRow && mediaBytes > 0) senderRow.storage_bytes_used += mediaBytes;
 
-    const recipientId =
-      conv.participant_a === auth.user.id ? conv.participant_b : conv.participant_a;
-    void sendPrivacySafePush(recipientId, {
-      type: 'message',
-      senderDisplayName: auth.user.displayName,
-      conversationId: body.conversationId,
-    });
+    if (!scheduledForIso) {
+      const recipientId =
+        conv.participant_a === auth.user.id ? conv.participant_b : conv.participant_a;
+      void sendPrivacySafePush(recipientId, {
+        type: 'message',
+        senderDisplayName: auth.user.displayName,
+        conversationId: body.conversationId,
+        silent: isSilent,
+      });
+    }
 
     return res.status(201).json({
       message: {
@@ -561,6 +679,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         mediaSizeBytes: record.media_size_bytes,
         isEdited: record.is_edited,
         editedAt: record.edited_at,
+        isSilent: record.is_silent,
+        scheduledFor: record.scheduled_for,
         status: record.status,
         reactions: record.reactions,
         expiresAt: record.expires_at,

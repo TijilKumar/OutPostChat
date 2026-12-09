@@ -6,7 +6,9 @@ import {
   Camera,
   Check,
   Copy,
+  Download,
   EyeOff,
+  KeyRound,
   Lock,
   Shield,
   ShieldAlert,
@@ -25,6 +27,7 @@ import {
   registerServiceWorkerAndPush,
   unsubscribePush,
 } from '../lib/pushClient';
+import { createRecoveryMaterial, downloadOpkeyFile } from '../lib/recovery';
 import { useAppStore } from '../store/useAppStore';
 import type { PublicUser, WallpaperStyle } from '../types';
 import { Avatar } from './Avatar';
@@ -46,13 +49,16 @@ const ToggleSwitch: React.FC<{ checked: boolean }> = ({ checked }) => (
 
 export const ProfileModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const user = useAppStore((s) => s.user);
+  const privateKeys = useAppStore((s) => s.privateKeys);
   const setAuthUser = useAppStore((s) => s.setAuthUser);
+  const setPendingRecoveryKit = useAppStore((s) => s.setPendingRecoveryKit);
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [displayName, setDisplayName] = useState(user?.displayName ?? '');
   const [bio, setBio] = useState(user?.bio ?? '');
   const [avatarUrl, setAvatarUrl] = useState<string | null>(user?.avatarUrl ?? null);
   const [saving, setSaving] = useState(false);
+  const [backingUp, setBackingUp] = useState(false);
 
   if (!user) return null;
 
@@ -176,6 +182,65 @@ export const ProfileModal: React.FC<{ onClose: () => void }> = ({ onClose }) => 
               placeholder="Anonymous operator..."
               className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--tg-surface)] border border-[var(--tg-border)] text-[16px] sm:text-sm resize-none focus:outline-none focus:border-[var(--tg-accent)]"
             />
+          </div>
+
+          <div className="p-3.5 rounded-2xl bg-[var(--tg-surface)] border border-[var(--tg-border)] space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-semibold flex items-center gap-1.5">
+                <KeyRound className="w-3.5 h-3.5 text-amber-400" />
+                Zero-Knowledge Recovery Kit
+              </div>
+              <button
+                type="button"
+                disabled={backingUp || !privateKeys}
+                onClick={async () => {
+                  if (!privateKeys) return;
+                  setBackingUp(true);
+                  try {
+                    const mat = await createRecoveryMaterial(user.username, privateKeys);
+                    await apiFetch('/api/auth/recovery', {
+                      method: 'POST',
+                      body: JSON.stringify({
+                        action: 'setup',
+                        recoverySrpSalt: mat.recoverySrpSalt,
+                        recoverySrpVerifier: mat.recoverySrpVerifier,
+                        recoveryEncryptedKeys: mat.recoveryEncryptedKeys,
+                        recoveryKeySalt: mat.recoveryKeySalt,
+                      }),
+                    });
+                    const kit = {
+                      phrase: mat.phrase,
+                      opkeyContent: mat.opkeyContent,
+                      username: user.username,
+                      createdAt: mat.createdAt,
+                    };
+                    try {
+                      window.localStorage.setItem(
+                        `outpost_recovery_kit_v1:${user.id}`,
+                        JSON.stringify(kit)
+                      );
+                    } catch {
+                      // Ignore storage quota
+                    }
+                    downloadOpkeyFile(user.username, mat.opkeyContent);
+                    setPendingRecoveryKit(kit);
+                    onClose();
+                    pushToast('New 12-word recovery kit generated & downloaded', 'success');
+                  } catch (err) {
+                    pushToast(err instanceof Error ? err.message : 'Backup failed', 'danger');
+                  } finally {
+                    setBackingUp(false);
+                  }
+                }}
+                className="px-3 py-1.5 rounded-xl bg-[var(--tg-accent)]/15 hover:bg-[var(--tg-accent)]/25 text-[var(--tg-accent)] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {backingUp ? 'Generating...' : 'New .opkey Backup'}
+              </button>
+            </div>
+            <p className="text-[11px] text-[var(--tg-muted)] leading-relaxed">
+              Download a fresh 12-word phrase &amp; <span className="font-mono">.opkey</span> file to reset your password if forgotten.
+            </p>
           </div>
 
           <div className="flex justify-end gap-2 pt-2 pb-safe">

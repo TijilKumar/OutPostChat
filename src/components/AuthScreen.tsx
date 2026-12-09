@@ -4,6 +4,7 @@ import {
   AlertCircle,
   Eye,
   EyeOff,
+  FileKey2,
   Flame,
   KeyRound,
   Lock,
@@ -18,8 +19,21 @@ import { apiFetch } from '../lib/api';
 import {
   generateUserKeyBundle,
   unlockPrivateKeys,
+  wrapPrivateKeysWithPassword,
 } from '../lib/crypto';
-import { createSrpEnrollment, prepareSrpProof } from '../lib/srp';
+import {
+  createRecoveryMaterial,
+  deriveRecoveryKdfSecret,
+  normalizeRecoveryPhrase,
+  parseOpkeyBackupContent,
+  unlockPrivateKeysWithRecoveryPhrase,
+} from '../lib/recovery';
+import {
+  createSrpEnrollment,
+  finishClientSrpLogin,
+  prepareSrpProof,
+  startClientSrpLogin,
+} from '../lib/srp';
 import { useAppStore } from '../store/useAppStore';
 import type { AuthSessionUser } from '../types';
 import { AppDownloadLinks } from './AppDownloadLinks';
@@ -33,12 +47,14 @@ export const AuthScreen: React.FC = () => {
   const setAuthUser = useAppStore((s) => s.setAuthUser);
   const setPrivateKeys = useAppStore((s) => s.setPrivateKeys);
   const resetSessionState = useAppStore((s) => s.resetSessionState);
+  const setPendingRecoveryKit = useAppStore((s) => s.setPendingRecoveryKit);
   const pushToast = useAppStore((s) => s.pushToast);
 
-  const [mode, setMode] = useState<'signin' | 'signup'>('signin');
+  const [mode, setMode] = useState<'signin' | 'signup' | 'recover'>('signin');
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
+  const [recoveryPhrase, setRecoveryPhrase] = useState('');
   const [showPass, setShowPass] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -69,6 +85,22 @@ export const AuthScreen: React.FC = () => {
     resetSessionState();
   };
 
+  const handleOpkeyUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const raw = await file.text();
+      const parsed = parseOpkeyBackupContent(raw);
+      if (!username.trim()) setUsername(parsed.username);
+      setRecoveryPhrase(parsed.recoveryPhrase);
+      setError(null);
+      pushToast(`Loaded .opkey recovery kit for @${parsed.username}`, 'success');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Invalid .opkey backup file');
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -85,7 +117,79 @@ export const AuthScreen: React.FC = () => {
 
     setLoading(true);
     try {
-      if (mode === 'signup') {
+      if (mode === 'recover') {
+        const cleanPhrase = normalizeRecoveryPhrase(recoveryPhrase);
+        if (cleanPhrase.split(' ').length !== 12) {
+          setError('Enter all 12 words of your recovery phrase or load your .opkey file.');
+          setLoading(false);
+          return;
+        }
+        const chal = await apiFetch<{ challengeToken: string }>(
+          `/api/auth/challenge?username=${encodeURIComponent(cleanUser)}`
+        );
+        const { a, AHex } = await startClientSrpLogin();
+        const initRes = await apiFetch<{
+          srpSalt: string;
+          B: string;
+          srpSessionToken: string;
+          recoveryEncryptedKeys: string;
+          recoveryKeySalt: string;
+        }>('/api/auth/recovery', {
+          method: 'POST',
+          body: JSON.stringify({
+            action: 'init',
+            username: cleanUser,
+            A: AHex,
+            challengeToken: chal.challengeToken,
+          }),
+        });
+
+        const keys = await unlockPrivateKeysWithRecoveryPhrase(
+          cleanPhrase,
+          initRes.recoveryKeySalt,
+          initRes.recoveryEncryptedKeys
+        ).catch(() => {
+          throw new Error('Incorrect recovery phrase — could not decrypt vault keys');
+        });
+
+        const [{ M1Hex, expectedM2Hex }, newWrapped, newSrp] = await Promise.all([
+          finishClientSrpLogin({
+            username: cleanUser,
+            password: deriveRecoveryKdfSecret(cleanPhrase),
+            srpSaltHex: initRes.srpSalt,
+            a,
+            AHex,
+            BHex: initRes.B,
+          }),
+          wrapPrivateKeysWithPassword(keys, password),
+          createSrpEnrollment(cleanUser, password),
+        ]);
+
+        const completeRes = await apiFetch<{
+          ok: boolean;
+          M2: string;
+          user: AuthSessionUser;
+        }>('/api/auth/recovery', {
+          method: 'POST',
+          body: JSON.stringify({
+            action: 'complete',
+            username: cleanUser,
+            A: AHex,
+            M1: M1Hex,
+            srpSessionToken: initRes.srpSessionToken,
+            newSrpSalt: newSrp.srpSalt,
+            newSrpVerifier: newSrp.srpVerifier,
+            newEncryptedPrivateKeys: newWrapped.encryptedPrivateKeys,
+            newKeySalt: newWrapped.keySalt,
+          }),
+        });
+        if (completeRes.M2.toLowerCase() !== expectedM2Hex.toLowerCase()) {
+          throw new Error('Recovery mutual authentication failed');
+        }
+        setAuthUser(completeRes.user, keys);
+        setRecoveryPhrase('');
+        pushToast(`Account @${completeRes.user.username} recovered & password updated!`, 'success');
+      } else if (mode === 'signup') {
         if (!displayName.trim()) {
           setError('Display name is required.');
           setLoading(false);
@@ -95,6 +199,7 @@ export const AuthScreen: React.FC = () => {
           generateUserKeyBundle(password),
           createSrpEnrollment(cleanUser, password),
         ]);
+        const recovery = await createRecoveryMaterial(cleanUser, bundle.privateKeys);
         const res = await apiFetch<{ user: AuthSessionUser }>('/api/auth/signup', {
           method: 'POST',
           body: JSON.stringify({
@@ -106,10 +211,20 @@ export const AuthScreen: React.FC = () => {
             signingPublicKey: bundle.signingPublicKey,
             encryptedPrivateKeys: bundle.encryptedPrivateKeys,
             keySalt: bundle.keySalt,
+            recoverySrpSalt: recovery.recoverySrpSalt,
+            recoverySrpVerifier: recovery.recoverySrpVerifier,
+            recoveryEncryptedKeys: recovery.recoveryEncryptedKeys,
+            recoveryKeySalt: recovery.recoveryKeySalt,
           }),
         });
+        setPendingRecoveryKit({
+          phrase: recovery.phrase,
+          opkeyContent: recovery.opkeyContent,
+          username: res.user.username,
+          createdAt: recovery.createdAt,
+        });
         setAuthUser(res.user, bundle.privateKeys);
-        pushToast(`Welcome @${res.user.username} — Zero-Knowledge keys active`, 'success');
+        pushToast(`Welcome @${res.user.username} — Save your 12-word recovery kit!`, 'success');
       } else {
         const srpProof = await prepareSrpProof(cleanUser, password, apiFetch);
         const res = await apiFetch<{ M2: string; user: AuthSessionUser }>('/api/auth/login', {
@@ -404,6 +519,37 @@ export const AuthScreen: React.FC = () => {
               )}
             </div>
 
+            {mode === 'recover' && (
+              <div className="space-y-2 p-3 rounded-2xl bg-[var(--tg-surface)]/80 border border-[var(--tg-border)]">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[11px] font-semibold text-[var(--tg-text)] flex items-center gap-1">
+                    <KeyRound className="w-3.5 h-3.5 text-[var(--tg-accent)]" />
+                    12-Word Recovery Phrase
+                  </label>
+                  <label className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--tg-accent)]/15 hover:bg-[var(--tg-accent)]/25 text-[var(--tg-accent)] text-[10.5px] font-semibold cursor-pointer">
+                    <FileKey2 className="w-3 h-3" /> Import .opkey
+                    <input
+                      type="file"
+                      accept=".opkey,application/json"
+                      onChange={handleOpkeyUpload}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+                <textarea
+                  value={recoveryPhrase}
+                  onChange={(e) => setRecoveryPhrase(e.target.value)}
+                  placeholder="word1 word2 word3 ... word12"
+                  rows={2}
+                  required
+                  className="w-full px-3 py-2 rounded-xl bg-[var(--tg-sidebar)] border border-[var(--tg-border)] text-xs font-mono resize-none focus:outline-none focus:border-[var(--tg-accent)]"
+                />
+                <p className="text-[10px] text-[var(--tg-muted)] leading-snug">
+                  Enter a <strong>New Password</strong> in the password field above (min 10 chars) to re-encrypt your vault keys.
+                </p>
+              </div>
+            )}
+
             {error && (
               <div className="flex items-start gap-2 text-xs text-rose-500 dark:text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-xl p-3">
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -419,16 +565,46 @@ export const AuthScreen: React.FC = () => {
               {loading ? (
                 <>
                   <Sparkles className="w-4 h-4 animate-spin" />
-                  {mode === 'signup'
+                  {mode === 'recover'
+                    ? 'Verifying Recovery Phrase...'
+                    : mode === 'signup'
                     ? 'Generating X25519 + Ed25519 Keys...'
                     : 'Unlocking Vault...'}
                 </>
+              ) : mode === 'recover' ? (
+                'Recover Account & Set New Password'
               ) : mode === 'signup' ? (
                 'Next — Create Encrypted Account'
               ) : (
                 'Next — Unlock & Sign In'
               )}
             </button>
+
+            <div className="text-center pt-1">
+              {mode === 'recover' ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('signin');
+                    setError(null);
+                  }}
+                  className="text-xs text-[var(--tg-accent)] hover:underline cursor-pointer"
+                >
+                  Back to Sign In
+                </button>
+              ) : mode === 'signin' ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('recover');
+                    setError(null);
+                  }}
+                  className="text-xs text-[var(--tg-muted)] hover:text-[var(--tg-accent)] transition cursor-pointer"
+                >
+                  Forgot password? Recover with 12-word phrase or <span className="font-mono">.opkey</span>
+                </button>
+              ) : null}
+            </div>
           </form>
 
           {/* Compact Bottom Security Strip */}

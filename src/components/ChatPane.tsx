@@ -5,6 +5,8 @@ import {
   BadgeCheck,
   Ban,
   BarChart2,
+  BellOff,
+  CalendarClock,
   ChevronDown,
   Clock,
   Download,
@@ -26,6 +28,7 @@ import {
   Smile,
   Square,
   Trash2,
+  Type,
   Users,
   X,
 } from 'lucide-react';
@@ -148,6 +151,20 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const [lightbox, setLightbox] = useState<{ url: string; title: string } | null>(null);
   const [uploading, setUploading] = useState(false);
 
+  const [sendMenuOpen, setSendMenuOpen] = useState(false);
+  const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
+  const [scheduleInput, setScheduleInput] = useState('');
+  const [formatMenuOpen, setFormatMenuOpen] = useState(false);
+  const [selectionRange, setSelectionRange] = useState<{ start: number; end: number } | null>(null);
+  const [mentionQuery, setMentionQuery] = useState<{
+    query: string;
+    startIdx: number;
+    endIdx: number;
+  } | null>(null);
+  const [mentionActiveIdx, setMentionActiveIdx] = useState(0);
+  const sendHoldTimerRef = useRef<number | null>(null);
+  const sendLongPressedRef = useRef(false);
+
   const [recording, setRecording] = useState(false);
   const [recSec, setRecSec] = useState(0);
   const mediaRecRef = useRef<MediaRecorder | null>(null);
@@ -173,6 +190,12 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     setSelectedMsgIds([]);
     setReplyTo(null);
     setEditingMsg(null);
+    setSendMenuOpen(false);
+    setScheduleModalOpen(false);
+    setFormatMenuOpen(false);
+    setSelectionRange(null);
+    setMentionQuery(null);
+    setMentionActiveIdx(0);
   }, [convId]);
 
   const pinnedMessage = pinnedMsgId
@@ -309,9 +332,13 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
   const sendToTargetConv = async (
     targetConv: ConversationSummary,
-    payload: DecryptedMessagePayload
+    payload: DecryptedMessagePayload,
+    options?: { silent?: boolean; scheduledFor?: string }
   ) => {
     if (!user || !privateKeys) return;
+    const finalPayload: DecryptedMessagePayload = options?.silent
+      ? { ...payload, silent: true }
+      : payload;
     const clientMsgId = crypto.randomUUID();
     const optimistic: ChatMessage = {
       id: clientMsgId,
@@ -322,13 +349,15 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       iv: '',
       aad: '',
       signature: '',
-      mediaStoragePath: payload.media?.storagePath ?? null,
-      mediaSizeBytes: payload.media?.sizeBytes ?? 0,
+      mediaStoragePath: finalPayload.media?.storagePath ?? null,
+      mediaSizeBytes: finalPayload.media?.sizeBytes ?? 0,
       isEdited: false,
+      isSilent: Boolean(options?.silent),
+      scheduledFor: options?.scheduledFor ?? null,
       status: 'sending',
       reactions: {},
       createdAt: new Date().toISOString(),
-      decrypted: payload,
+      decrypted: finalPayload,
       signatureValid: true,
     };
     appendOrUpdateMessage(targetConv.id, optimistic);
@@ -346,7 +375,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         conv: targetConv,
         convKey,
         clientMsgId,
-        payload,
+        payload: finalPayload,
       });
 
       const res = await apiFetch<{ message: EncryptedMessageRecord }>('/api/messages', {
@@ -358,27 +387,42 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           iv: env.iv,
           aad: env.aad,
           signature: env.signature,
-          mediaStoragePath: payload.media?.storagePath ?? null,
-          mediaSizeBytes: payload.media?.sizeBytes ?? 0,
+          mediaStoragePath: finalPayload.media?.storagePath ?? null,
+          mediaSizeBytes: finalPayload.media?.sizeBytes ?? 0,
+          silent: Boolean(options?.silent),
+          scheduledFor: options?.scheduledFor ?? null,
         }),
       });
       const saved: ChatMessage = {
         ...res.message,
-        decrypted: payload,
+        decrypted: finalPayload,
         signatureValid: true,
       };
       appendOrUpdateMessage(targetConv.id, saved);
-      broadcastToConv(targetConv.id, {
-        event: 'msg:new',
-        record: res.message,
-      } as never);
+      const isFutureScheduled =
+        Boolean(res.message.scheduledFor) &&
+        new Date(res.message.scheduledFor as string).getTime() > Date.now();
+      if (!isFutureScheduled) {
+        broadcastToConv(targetConv.id, {
+          event: 'msg:new',
+          record: res.message,
+        } as never);
+      }
+      if (isFutureScheduled) {
+        pushToast('Message scheduled cleanly');
+      } else if (options?.silent) {
+        pushToast('Sent without sound');
+      }
     } catch (err) {
       removeMessage(targetConv.id, clientMsgId);
       throw err;
     }
   };
 
-  const sendEncryptedPayload = async (payload: DecryptedMessagePayload) => {
+  const sendEncryptedPayload = async (
+    payload: DecryptedMessagePayload,
+    options?: { silent?: boolean; scheduledFor?: string }
+  ) => {
     if (!conversation || !user || !privateKeys) return;
 
     if (replyTo?.decrypted) {
@@ -401,13 +445,43 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
     setReplyTo(null);
     try {
-      await sendToTargetConv(conversation, payload);
+      await sendToTargetConv(conversation, payload, options);
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Message send failed', 'danger');
     }
   };
 
-  const handleSendText = async (e?: React.FormEvent) => {
+  const handleDispatchScheduled = async (msg: ChatMessage) => {
+    if (!conversation) return;
+    try {
+      const res = await apiFetch<{ ok: boolean; message: EncryptedMessageRecord }>(
+        `/api/messages/${msg.id}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ action: 'send_now' }),
+        }
+      );
+      appendOrUpdateMessage(conversation.id, {
+        ...msg,
+        ...res.message,
+        scheduledFor: null,
+        decrypted: msg.decrypted,
+        signatureValid: msg.signatureValid,
+      });
+      broadcastToConv(conversation.id, {
+        event: 'msg:new',
+        record: res.message,
+      } as never);
+      pushToast('Scheduled message sent now');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Could not send now', 'danger');
+    }
+  };
+
+  const handleSendText = async (
+    e?: React.FormEvent,
+    options?: { silent?: boolean; scheduledFor?: string }
+  ) => {
     e?.preventDefault();
     const trimmed = text.trim();
     if (!trimmed || !conversation || !user || !privateKeys) return;
@@ -462,6 +536,10 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     }
 
     setText('');
+    setSendMenuOpen(false);
+    setFormatMenuOpen(false);
+    setMentionQuery(null);
+    setSelectionRange(null);
     if (composerInputRef.current) {
       composerInputRef.current.style.height = 'auto';
     }
@@ -471,11 +549,131 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       senderId: user.id,
       isTyping: false,
     } as never);
-    await sendEncryptedPayload({
-      kind: 'text',
-      text: trimmed,
-      sentAt: Date.now(),
-    });
+    await sendEncryptedPayload(
+      {
+        kind: 'text',
+        text: trimmed,
+        sentAt: Date.now(),
+      },
+      options
+    );
+  };
+
+  const mentionCandidates = useMemo(() => {
+    if (!conversation?.isGroup || !mentionQuery) return [];
+    const q = mentionQuery.query.trim().toLowerCase();
+    return (conversation.members ?? [])
+      .filter((m) => m.id !== user?.id)
+      .filter(
+        (m) =>
+          !q ||
+          m.username.toLowerCase().includes(q) ||
+          m.displayName.toLowerCase().includes(q)
+      )
+      .slice(0, 6);
+  }, [conversation?.isGroup, conversation?.members, mentionQuery, user?.id]);
+
+  const syncMentionFromInput = (val: string, cursorPos: number | null) => {
+    if (!conversation?.isGroup || cursorPos === null) {
+      setMentionQuery(null);
+      return;
+    }
+    const beforeCursor = val.slice(0, cursorPos);
+    const match = beforeCursor.match(/(?:^|\s)@([a-z0-9_]*)$/i);
+    if (match) {
+      const startIdx = cursorPos - match[1].length - 1;
+      setMentionQuery({ query: match[1], startIdx, endIdx: cursorPos });
+      setMentionActiveIdx(0);
+    } else {
+      setMentionQuery(null);
+    }
+  };
+
+  const insertMention = (member: PublicUser) => {
+    if (!mentionQuery) return;
+    const prefix = text.slice(0, mentionQuery.startIdx);
+    const suffix = text.slice(mentionQuery.endIdx);
+    const token = `@${member.username} `;
+    const nextText = `${prefix}${token}${suffix}`;
+    handleTypingChange(nextText);
+    setMentionQuery(null);
+    setMentionActiveIdx(0);
+    const nextCursor = prefix.length + token.length;
+    window.setTimeout(() => {
+      const el = composerInputRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextCursor, nextCursor);
+      }
+    }, 10);
+  };
+
+  const syncComposerSelection = () => {
+    const el = composerInputRef.current;
+    if (!el) return;
+    const start = el.selectionStart ?? 0;
+    const end = el.selectionEnd ?? 0;
+    if (end > start && text.slice(start, end).trim().length > 0) {
+      setSelectionRange({ start, end });
+      setFormatMenuOpen(true);
+    } else {
+      setSelectionRange(null);
+    }
+  };
+
+  const applyComposerFormat = (mode: 'spoiler' | 'bold' | 'italic' | 'mono' | 'code') => {
+    const el = composerInputRef.current;
+    const start = selectionRange?.start ?? el?.selectionStart ?? text.length;
+    const end = selectionRange?.end ?? el?.selectionEnd ?? text.length;
+    const selected = text.slice(start, end);
+    const wrapToken = selected.length > 0 ? selected : mode;
+    let formatted = wrapToken;
+    if (mode === 'spoiler') formatted = `||${wrapToken}||`;
+    else if (mode === 'bold') formatted = `**${wrapToken}**`;
+    else if (mode === 'italic') formatted = `*${wrapToken}*`;
+    else if (mode === 'mono') formatted = `\`${wrapToken}\``;
+    else if (mode === 'code') formatted = `\`\`\`\n${wrapToken}\n\`\`\``;
+
+    const nextText = `${text.slice(0, start)}${formatted}${text.slice(end)}`;
+    handleTypingChange(nextText);
+    setFormatMenuOpen(false);
+    setSelectionRange(null);
+    triggerHaptic('selection');
+    window.setTimeout(() => {
+      const target = composerInputRef.current;
+      if (target) {
+        target.focus();
+        const cursor = start + formatted.length;
+        target.setSelectionRange(cursor, cursor);
+      }
+    }, 15);
+  };
+
+  const toLocalDateTimeInput = (ms: number) => {
+    const d = new Date(ms);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+
+  const openScheduleModal = () => {
+    setSendMenuOpen(false);
+    setScheduleInput(toLocalDateTimeInput(Date.now() + 15 * 60 * 1000));
+    setScheduleModalOpen(true);
+  };
+
+  const handleConfirmSchedule = (isoOverride?: string) => {
+    const targetDate = isoOverride ? new Date(isoOverride) : new Date(scheduleInput);
+    const ms = targetDate.getTime();
+    if (!Number.isFinite(ms) || ms <= Date.now() + 15_000) {
+      pushToast('Pick a future time at least 15 seconds ahead', 'danger');
+      return;
+    }
+    if (ms > Date.now() + 7 * 24 * 60 * 60 * 1000) {
+      pushToast('Cannot schedule more than 7 days ahead', 'danger');
+      return;
+    }
+    setScheduleModalOpen(false);
+    void handleSendText(undefined, { scheduledFor: targetDate.toISOString() });
   };
 
   const handleTypingChange = (val: string) => {
@@ -1717,6 +1915,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       window.setTimeout(() => composerInputRef.current?.focus(), 30);
                     }}
                     onDelete={handleDelete}
+                    onDispatchScheduled={(m) => void handleDispatchScheduled(m)}
                     onReact={handleReact}
                     onJumpToMessage={jumpToMessage}
                     onOpenLightbox={(url, title) => setLightbox({ url, title })}
@@ -1950,6 +2149,182 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 )}
               </AnimatePresence>
 
+              {/* Group @mention Autocomplete Floating List */}
+              <AnimatePresence>
+                {conversation.isGroup && mentionQuery && mentionCandidates.length > 0 && (
+                  <motion.div
+                    initial={{ opacity: 0, y: 10, scale: 0.98 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: 10, scale: 0.98 }}
+                    transition={{ duration: 0.14 }}
+                    className="absolute bottom-14 left-0 right-12 sm:right-auto sm:w-80 rounded-2xl bg-[var(--tg-sidebar)]/98 backdrop-blur-xl border border-[var(--tg-border)] shadow-2xl overflow-hidden z-30 p-1.5"
+                  >
+                    <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-[var(--tg-muted)]">
+                      Mention Member
+                    </div>
+                    <div className="max-h-52 overflow-y-auto tg-scroll space-y-0.5">
+                      {mentionCandidates.map((m, idx) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            insertMention(m);
+                          }}
+                          className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-left transition cursor-pointer ${
+                            idx === mentionActiveIdx
+                              ? 'bg-[var(--tg-accent)]/15 text-[var(--tg-text)]'
+                              : 'hover:bg-[var(--tg-surface)]'
+                          }`}
+                        >
+                          <Avatar
+                            username={m.username}
+                            displayName={m.displayName}
+                            avatarUrl={m.avatarUrl}
+                            size="sm"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-semibold truncate flex items-center gap-1">
+                              <span className="truncate">{m.displayName}</span>
+                              <VerifiedBadge user={m} />
+                            </div>
+                            <div className="text-[11px] text-[var(--tg-muted)] truncate">
+                              @{m.username}
+                            </div>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
+              {/* Telegram-Style Vertical Text Formatting Menu */}
+              <AnimatePresence>
+                {formatMenuOpen && (
+                  <>
+                    <div
+                      onClick={() => setFormatMenuOpen(false)}
+                      className="fixed inset-0 z-20"
+                    />
+                    <motion.div
+                      initial={{ opacity: 0, y: 10, scale: 0.94 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: 10, scale: 0.94 }}
+                      transition={{ duration: 0.14 }}
+                      className="absolute bottom-14 left-10 w-44 rounded-2xl bg-[var(--tg-sidebar)] border border-[var(--tg-border)] shadow-[0_14px_38px_rgba(0,0,0,0.36)] overflow-hidden z-30 py-1 text-[13.5px]"
+                    >
+                      <button
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          applyComposerFormat('spoiler');
+                        }}
+                        className="w-full px-4 py-2 text-left font-medium hover:bg-[var(--tg-surface)] cursor-pointer flex items-center justify-between"
+                      >
+                        <span>Spoiler</span>
+                        <span className="text-[10px] opacity-60 font-mono">|| ||</span>
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          applyComposerFormat('bold');
+                        }}
+                        className="w-full px-4 py-2 text-left font-bold hover:bg-[var(--tg-surface)] cursor-pointer flex items-center justify-between"
+                      >
+                        <span>Bold</span>
+                        <span className="text-[10px] font-normal opacity-60 font-mono">**</span>
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          applyComposerFormat('italic');
+                        }}
+                        className="w-full px-4 py-2 text-left italic hover:bg-[var(--tg-surface)] cursor-pointer flex items-center justify-between"
+                      >
+                        <span>Italic</span>
+                        <span className="text-[10px] not-italic opacity-60 font-mono">*</span>
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          applyComposerFormat('mono');
+                        }}
+                        className="w-full px-4 py-2 text-left font-mono text-[13px] hover:bg-[var(--tg-surface)] cursor-pointer flex items-center justify-between"
+                      >
+                        <span>Mono</span>
+                        <span className="text-[10px] opacity-60">`</span>
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          applyComposerFormat('code');
+                        }}
+                        className="w-full px-4 py-2 text-left hover:bg-[var(--tg-surface)] cursor-pointer flex items-center justify-between"
+                      >
+                        <span>Code</span>
+                        <span className="text-[10px] opacity-60 font-mono">```</span>
+                      </button>
+                      <div className="border-t border-[var(--tg-border)] mt-1 pt-1">
+                        <button
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            setFormatMenuOpen(false);
+                          }}
+                          className="w-full px-4 py-2 text-left font-semibold hover:bg-[var(--tg-surface)] cursor-pointer flex items-center gap-2.5"
+                        >
+                          <ArrowLeft className="w-4 h-4" /> Back
+                        </button>
+                      </div>
+                    </motion.div>
+                  </>
+                )}
+              </AnimatePresence>
+
+              {/* Silent Send & Schedule Send Popover */}
+              <AnimatePresence>
+                {sendMenuOpen && (
+                  <>
+                    <div
+                      onClick={() => setSendMenuOpen(false)}
+                      className="fixed inset-0 z-20"
+                    />
+                    <motion.div
+                      initial={{ opacity: 0, y: 10, scale: 0.94 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: 10, scale: 0.94 }}
+                      transition={{ duration: 0.14 }}
+                      className="absolute bottom-14 right-0 w-56 rounded-2xl bg-[var(--tg-sidebar)] border border-[var(--tg-border)] shadow-2xl overflow-hidden z-30 py-1.5 text-[13px]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSendMenuOpen(false);
+                          void handleSendText(undefined, { silent: true });
+                        }}
+                        className="w-full px-3.5 py-2.5 flex items-center gap-2.5 hover:bg-[var(--tg-surface)] cursor-pointer text-left font-medium"
+                      >
+                        <BellOff className="w-4 h-4 text-[var(--tg-accent)] shrink-0" />
+                        <span>Send Without Sound</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={openScheduleModal}
+                        className="w-full px-3.5 py-2.5 flex items-center gap-2.5 hover:bg-[var(--tg-surface)] cursor-pointer text-left font-medium"
+                      >
+                        <CalendarClock className="w-4 h-4 text-amber-400 shrink-0" />
+                        <span>Schedule Message</span>
+                      </button>
+                    </motion.div>
+                  </>
+                )}
+              </AnimatePresence>
+
               {recording ? (
                 <div className="flex-1 flex items-center justify-between px-4 py-2 rounded-2xl tg-glass md:shadow-lg border border-rose-500/35">
                   <div className="flex items-center gap-2.5">
@@ -2022,7 +2397,42 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       rows={1}
                       value={text}
                       onPaste={handlePasteMedia}
+                      onSelect={syncComposerSelection}
+                      onMouseUp={syncComposerSelection}
+                      onKeyUp={(e) => {
+                        syncComposerSelection();
+                        syncMentionFromInput(
+                          e.currentTarget.value,
+                          e.currentTarget.selectionStart
+                        );
+                      }}
+                      onTouchEnd={syncComposerSelection}
                       onKeyDown={(e) => {
+                        if (conversation.isGroup && mentionQuery && mentionCandidates.length > 0) {
+                          if (e.key === 'ArrowDown') {
+                            e.preventDefault();
+                            setMentionActiveIdx((i) => (i + 1) % mentionCandidates.length);
+                            return;
+                          }
+                          if (e.key === 'ArrowUp') {
+                            e.preventDefault();
+                            setMentionActiveIdx(
+                              (i) => (i - 1 + mentionCandidates.length) % mentionCandidates.length
+                            );
+                            return;
+                          }
+                          if (e.key === 'Enter' || e.key === 'Tab') {
+                            e.preventDefault();
+                            const target = mentionCandidates[mentionActiveIdx] ?? mentionCandidates[0];
+                            if (target) insertMention(target);
+                            return;
+                          }
+                          if (e.key === 'Escape') {
+                            e.preventDefault();
+                            setMentionQuery(null);
+                            return;
+                          }
+                        }
                         if (e.key === 'Enter' && !e.shiftKey && window.innerWidth >= 768) {
                           e.preventDefault();
                           void handleSendText();
@@ -2030,6 +2440,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       }}
                       onChange={(e) => {
                         handleTypingChange(e.target.value);
+                        syncMentionFromInput(e.target.value, e.target.selectionStart);
                         e.target.style.height = 'auto';
                         e.target.style.height = `${Math.min(120, e.target.scrollHeight)}px`;
                       }}
@@ -2042,6 +2453,24 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       }
                       className="flex-1 min-w-0 resize-none max-h-[120px] bg-transparent text-[16px] md:text-[14.5px] leading-snug py-2.5 px-1 focus:outline-none placeholder:text-[var(--tg-muted)] tg-scroll"
                     />
+
+                    {text.length > 0 && (
+                      <button
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          setFormatMenuOpen((v) => !v);
+                        }}
+                        title="Text formatting (Spoiler, Bold, Italic, Mono, Code)"
+                        className={`p-1.5 mb-1 rounded-full transition cursor-pointer shrink-0 ${
+                          formatMenuOpen
+                            ? 'text-[var(--tg-accent)] bg-[var(--tg-accent)]/12'
+                            : 'text-[var(--tg-muted)] hover:text-[var(--tg-text)] hover:bg-[var(--tg-surface)]'
+                        }`}
+                      >
+                        <Type className="w-4 h-4" />
+                      </button>
+                    )}
 
                     {viewOnce && (
                       <button
@@ -2068,7 +2497,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                     </button>
                   </div>
 
-                  {/* Send / Mic Button */}
+                  {/* Send / Mic Button (hold or right-click Send for Silent / Schedule) */}
                   {text.trim() ? (
                     <motion.button
                       key="send-btn"
@@ -2076,8 +2505,48 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       animate={{ scale: 1 }}
                       whileTap={{ scale: 0.9 }}
                       type="submit"
-                      className="w-10 h-10 md:w-[46px] md:h-[46px] rounded-full bg-gradient-to-tr from-[#267CE0] to-[#4CA6FB] hover:brightness-110 text-white flex items-center justify-center shadow-[0_4px_14px_rgba(47,136,232,0.42)] transition-all cursor-pointer shrink-0"
-                      title="Send"
+                      onPointerDown={() => {
+                        sendLongPressedRef.current = false;
+                        if (sendHoldTimerRef.current) {
+                          window.clearTimeout(sendHoldTimerRef.current);
+                        }
+                        sendHoldTimerRef.current = window.setTimeout(() => {
+                          sendLongPressedRef.current = true;
+                          triggerHaptic('medium');
+                          setSendMenuOpen(true);
+                        }, 420);
+                      }}
+                      onPointerUp={() => {
+                        if (sendHoldTimerRef.current) {
+                          window.clearTimeout(sendHoldTimerRef.current);
+                          sendHoldTimerRef.current = null;
+                        }
+                      }}
+                      onPointerCancel={() => {
+                        if (sendHoldTimerRef.current) {
+                          window.clearTimeout(sendHoldTimerRef.current);
+                          sendHoldTimerRef.current = null;
+                        }
+                      }}
+                      onPointerLeave={() => {
+                        if (sendHoldTimerRef.current) {
+                          window.clearTimeout(sendHoldTimerRef.current);
+                          sendHoldTimerRef.current = null;
+                        }
+                      }}
+                      onClick={(e) => {
+                        if (sendLongPressedRef.current) {
+                          sendLongPressedRef.current = false;
+                          e.preventDefault();
+                        }
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        triggerHaptic('medium');
+                        setSendMenuOpen(true);
+                      }}
+                      className="w-10 h-10 md:w-[46px] md:h-[46px] rounded-full bg-gradient-to-tr from-[#267CE0] to-[#4CA6FB] hover:brightness-110 text-white flex items-center justify-center shadow-[0_4px_14px_rgba(47,136,232,0.42)] transition-all cursor-pointer shrink-0 select-none"
+                      title="Send (Hold or Right-click for Silent / Schedule)"
                     >
                       <Send className="w-[18px] h-[18px] ml-0.5" />
                     </motion.button>
@@ -2357,6 +2826,97 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           />
         )}
       </AnimatePresence>
+
+      {/* Schedule Message Modal */}
+      {scheduleModalOpen && (
+        <div
+          onClick={() => setScheduleModalOpen(false)}
+          className="fixed inset-0 z-[75] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <motion.div
+            initial={{ opacity: 0, scale: 0.95 }}
+            animate={{ opacity: 1, scale: 1 }}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-3xl bg-[var(--tg-sidebar)] border border-[var(--tg-border)] shadow-2xl p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-sm flex items-center gap-2">
+                <CalendarClock className="w-4 h-4 text-amber-400" />
+                Schedule Encrypted Message
+              </h3>
+              <button
+                type="button"
+                onClick={() => setScheduleModalOpen(false)}
+                className="p-1.5 rounded-full hover:bg-[var(--tg-surface)] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  handleConfirmSchedule(new Date(Date.now() + 15 * 60 * 1000).toISOString())
+                }
+                className="py-2 px-2 rounded-xl bg-[var(--tg-surface)] hover:bg-[var(--tg-surface-hover)] text-xs font-semibold cursor-pointer"
+              >
+                +15 min
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  handleConfirmSchedule(new Date(Date.now() + 60 * 60 * 1000).toISOString())
+                }
+                className="py-2 px-2 rounded-xl bg-[var(--tg-surface)] hover:bg-[var(--tg-surface-hover)] text-xs font-semibold cursor-pointer"
+              >
+                +1 hour
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const tmr = new Date();
+                  tmr.setDate(tmr.getDate() + 1);
+                  tmr.setHours(9, 0, 0, 0);
+                  handleConfirmSchedule(tmr.toISOString());
+                }}
+                className="py-2 px-2 rounded-xl bg-[var(--tg-surface)] hover:bg-[var(--tg-surface-hover)] text-xs font-semibold cursor-pointer"
+              >
+                9:00 AM
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[11px] font-semibold uppercase tracking-wider text-[var(--tg-muted)]">
+                Custom Date &amp; Time (up to 7 days)
+              </label>
+              <input
+                type="datetime-local"
+                value={scheduleInput}
+                onChange={(e) => setScheduleInput(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--tg-surface)] border border-[var(--tg-border)] text-sm focus:outline-none focus:border-[var(--tg-accent)]"
+              />
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setScheduleModalOpen(false)}
+                className="flex-1 py-2.5 rounded-xl bg-[var(--tg-surface)] text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => handleConfirmSchedule()}
+                className="flex-1 py-2.5 rounded-xl bg-[var(--tg-accent)] hover:bg-[var(--tg-accent-hover)] text-white text-xs font-bold cursor-pointer"
+              >
+                Schedule Send
+              </button>
+            </div>
+          </motion.div>
+        </div>
+      )}
 
       {lightbox && (
         <div

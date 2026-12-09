@@ -155,6 +155,22 @@ export async function purgeExpiredData(force = false): Promise<{
       // Ignore transient inactivity sweep error
     }
 
+    // 5. Promote due scheduled messages so recipients receive them
+    try {
+      await sb
+        .from('messages')
+        .update({ scheduled_for: null })
+        .not('scheduled_for', 'is', null)
+        .lte('scheduled_for', nowIso);
+      await sb
+        .from('group_messages')
+        .update({ scheduled_for: null })
+        .not('scheduled_for', 'is', null)
+        .lte('scheduled_for', nowIso);
+    } catch {
+      // Ignore if scheduled_for column is not migrated yet
+    }
+
     globalRetention.__lastPurgeStats = {
       purgedMessages,
       purgedConversations,
@@ -208,6 +224,18 @@ export async function purgeExpiredData(force = false): Promise<{
     }
     return true;
   });
+
+  // 3b. Promote due scheduled messages in Sandbox
+  for (const m of db.messages) {
+    if (m.scheduled_for && new Date(m.scheduled_for).getTime() <= nowMs) {
+      m.scheduled_for = null;
+    }
+  }
+  for (const gm of db.group_messages) {
+    if (gm.scheduled_for && new Date(gm.scheduled_for).getTime() <= nowMs) {
+      gm.scheduled_for = null;
+    }
+  }
 
   // 4. Permanently delete accounts inactive for >= 4 weeks (28 days), excluding SUPER_ADMIN/blaze
   const inactiveCutoffMs = nowMs - INACTIVE_ACCOUNT_MS;

@@ -35,6 +35,10 @@ const signupSchema = z
     signingPublicKey: z.string().min(32).max(128),
     encryptedPrivateKeys: z.string().min(20).max(4096),
     keySalt: z.string().min(16).max(128),
+    recoverySrpSalt: z.string().regex(/^[0-9a-f]{32}$/i).optional(),
+    recoverySrpVerifier: z.string().regex(/^[0-9a-f]{768}$/i).optional(),
+    recoveryEncryptedKeys: z.string().min(20).max(4096).optional(),
+    recoveryKeySalt: z.string().min(16).max(128).optional(),
   })
   .strict();
 
@@ -124,7 +128,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(409).json({ error: 'Username is already taken' });
     }
 
-    const { error: insertErr } = await sb.from('users').insert({
+    const baseUserRow = {
       id: userId,
       username: data.username,
       display_name: data.displayName,
@@ -142,7 +146,30 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       encrypted_private_keys: data.encryptedPrivateKeys,
       key_salt: data.keySalt,
       last_seen_at: now,
-    });
+    };
+
+    const hasRecPayload = Boolean(
+      data.recoverySrpSalt &&
+        data.recoverySrpVerifier &&
+        data.recoveryEncryptedKeys &&
+        data.recoveryKeySalt
+    );
+
+    let { error: insertErr } = await sb.from('users').insert(
+      (hasRecPayload
+        ? {
+            ...baseUserRow,
+            recovery_srp_salt: data.recoverySrpSalt!.toLowerCase(),
+            recovery_srp_verifier: data.recoverySrpVerifier!.toLowerCase(),
+            recovery_encrypted_keys: data.recoveryEncryptedKeys,
+            recovery_key_salt: data.recoveryKeySalt,
+          }
+        : baseUserRow) as never
+    );
+
+    if (insertErr && hasRecPayload && insertErr.code !== '23505') {
+      ({ error: insertErr } = await sb.from('users').insert(baseUserRow));
+    }
 
     if (insertErr) {
       return res.status(409).json({ error: 'Could not create account (username may already exist)' });
@@ -193,6 +220,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       is_banned: false,
       ban_reason: null,
       is_verified: false,
+      recovery_srp_salt: data.recoverySrpSalt?.toLowerCase() ?? null,
+      recovery_srp_verifier: data.recoverySrpVerifier?.toLowerCase() ?? null,
+      recovery_encrypted_keys: data.recoveryEncryptedKeys ?? null,
+      recovery_key_salt: data.recoveryKeySalt ?? null,
       storage_bytes_used: 0,
       last_seen_at: now,
       created_at: now,
@@ -229,6 +260,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       avatarUrl: null,
       role: 'USER',
       isVerified: false,
+      hasRecoverySetup: Boolean(data.recoverySrpVerifier && data.recoveryEncryptedKeys),
       identityPublicKey: data.identityPublicKey,
       signingPublicKey: data.signingPublicKey,
       encryptedPrivateKeys: data.encryptedPrivateKeys,

@@ -8,12 +8,18 @@ import groupsJoinHandler from '../_handlers/groups/join.js';
 import usersBlockHandler from '../_handlers/users/block.js';
 import adminTelemetryHandler from '../_handlers/admin/telemetry.js';
 import adminActionHandler from '../_handlers/admin/action.js';
+import authRecoveryHandler from '../_handlers/auth/recovery.js';
 import botAnnouncementsHandler from '../_handlers/bot/announcements.js';
 import signupHandler from '../_handlers/auth/signup.js';
 import loginInitHandler from '../_handlers/auth/login-init.js';
 import loginHandler from '../_handlers/auth/login.js';
 import challengeHandler from '../_handlers/auth/challenge.js';
 import prekeysHandler from '../_handlers/keys/prekeys.js';
+import {
+  createRecoveryMaterial,
+  deriveRecoveryKdfSecret,
+  generateRecoveryPhrase,
+} from '../../src/lib/recovery.js';
 import {
   createSrpEnrollment,
   finishClientSrpLogin,
@@ -1910,5 +1916,297 @@ describe('API Hardening, Zero-IDOR, Immutable Username & Blaze 404 Guard', () =>
     await adminActionHandler(grantGroup.req, grantGroup.res);
     expect(grantGroup.getResult().statusCode).toBe(200);
     expect(getSandboxDb().groups.find((g) => g.username === 'verified_guild')?.is_verified).toBe(true);
+  });
+
+  it('supports zero-knowledge 12-word recovery kit setup, SRP password recovery, and replay rejection', async () => {
+    const enroll = await createSrpEnrollment('rec_user', 'OldPass1234!');
+    const signupReq = createMockReqRes({
+      method: 'POST',
+      headers: { 'x-forwarded-for': '10.88.1.1', 'x-outpost-device': 'rec-dev-1111111111' },
+      body: {
+        username: 'rec_user',
+        displayName: 'Recovery User',
+        srpSalt: enroll.srpSalt,
+        srpVerifier: enroll.srpVerifier,
+        identityPublicKey: 'pk'.repeat(16),
+        signingPublicKey: 'sp'.repeat(16),
+        encryptedPrivateKeys: 'argon2id-aes256gcm:old:ct',
+        keySalt: 'k'.repeat(32),
+      },
+    });
+    await signupHandler(signupReq.req, signupReq.res);
+    expect(signupReq.getResult().statusCode).toBe(201);
+    const oldCookies = extractCookies(signupReq.getResult().outHeaders);
+
+    // Setup recovery material for existing account
+    const phrase = generateRecoveryPhrase();
+    const recMat = await createRecoveryMaterial(
+      'rec_user',
+      { identityPrivateKey: 'id-priv', signingPrivateKey: 'sig-priv' },
+      phrase
+    );
+    const setupReq = createMockReqRes({
+      method: 'POST',
+      cookies: oldCookies,
+      headers: { 'x-outpost-csrf': oldCookies.outpost_csrf },
+      body: {
+        action: 'setup',
+        recoverySrpSalt: recMat.recoverySrpSalt,
+        recoverySrpVerifier: recMat.recoverySrpVerifier,
+        recoveryEncryptedKeys: recMat.recoveryEncryptedKeys,
+        recoveryKeySalt: recMat.recoveryKeySalt,
+      },
+    });
+    await authRecoveryHandler(setupReq.req, setupReq.res);
+    expect(setupReq.getResult().statusCode).toBe(200);
+
+    // Challenge + recovery init
+    const chalReq = createMockReqRes({ method: 'GET', query: { username: 'rec_user' } });
+    await challengeHandler(chalReq.req, chalReq.res);
+    const { challengeToken } = chalReq.getResult().jsonBody as { challengeToken: string };
+
+    const { a, AHex } = await startClientSrpLogin();
+    const recInit = createMockReqRes({
+      method: 'POST',
+      body: { action: 'init', username: 'rec_user', A: AHex, challengeToken },
+    });
+    await authRecoveryHandler(recInit.req, recInit.res);
+    expect(recInit.getResult().statusCode).toBe(200);
+    const { srpSalt: recoverySrpSalt, B, srpSessionToken, recoveryEncryptedKeys, recoveryKeySalt } =
+      recInit.getResult().jsonBody as {
+        srpSalt: string;
+        B: string;
+        srpSessionToken: string;
+        recoveryEncryptedKeys: string;
+        recoveryKeySalt: string;
+      };
+    expect(recoveryEncryptedKeys).toBe(recMat.recoveryEncryptedKeys);
+    expect(recoveryKeySalt).toBe(recMat.recoveryKeySalt);
+
+    // Complete recovery with wrong secret must fail 401
+    const wrongFinish = await finishClientSrpLogin({
+      username: 'rec_user',
+      password: 'wrong recovery phrase secret',
+      srpSaltHex: recoverySrpSalt,
+      a,
+      AHex,
+      BHex: B,
+    });
+    const badComplete = createMockReqRes({
+      method: 'POST',
+      body: {
+        action: 'complete',
+        username: 'rec_user',
+        A: AHex,
+        M1: wrongFinish.M1Hex,
+        srpSessionToken,
+        newSrpSalt: 'c'.repeat(32),
+        newSrpVerifier: 'd'.repeat(768),
+        newEncryptedPrivateKeys: 'argon2id-aes256gcm:new:ct',
+        newKeySalt: 'z'.repeat(32),
+      },
+    });
+    await authRecoveryHandler(badComplete.req, badComplete.res);
+    expect(badComplete.getResult().statusCode).toBe(401);
+
+    // Re-init and complete with real recovery secret
+    const chal2 = createMockReqRes({ method: 'GET', query: { username: 'rec_user' } });
+    await challengeHandler(chal2.req, chal2.res);
+    const { challengeToken: ct2 } = chal2.getResult().jsonBody as { challengeToken: string };
+    const { a: a2, AHex: AHex2 } = await startClientSrpLogin();
+    const recInit2 = createMockReqRes({
+      method: 'POST',
+      body: { action: 'init', username: 'rec_user', A: AHex2, challengeToken: ct2 },
+    });
+    await authRecoveryHandler(recInit2.req, recInit2.res);
+    const init2Body = recInit2.getResult().jsonBody as {
+      srpSalt: string;
+      B: string;
+      srpSessionToken: string;
+    };
+
+    const newEnroll = await createSrpEnrollment('rec_user', 'RecoveredNewPass99!');
+    const goodFinish = await finishClientSrpLogin({
+      username: 'rec_user',
+      password: deriveRecoveryKdfSecret(phrase),
+      srpSaltHex: init2Body.srpSalt,
+      a: a2,
+      AHex: AHex2,
+      BHex: init2Body.B,
+    });
+    const goodComplete = createMockReqRes({
+      method: 'POST',
+      body: {
+        action: 'complete',
+        username: 'rec_user',
+        A: AHex2,
+        M1: goodFinish.M1Hex,
+        srpSessionToken: init2Body.srpSessionToken,
+        newSrpSalt: newEnroll.srpSalt,
+        newSrpVerifier: newEnroll.srpVerifier,
+        newEncryptedPrivateKeys: 'argon2id-aes256gcm:new:ct',
+        newKeySalt: 'n'.repeat(32),
+      },
+    });
+    await authRecoveryHandler(goodComplete.req, goodComplete.res);
+    expect(goodComplete.getResult().statusCode).toBe(200);
+    expect((goodComplete.getResult().jsonBody as { M2: string }).M2).toBe(goodFinish.expectedM2Hex);
+
+    // Old password login fails (401) while new password succeeds (200)
+    const oldSrp = await runSrpHandshake('rec_user', 'OldPass1234!');
+    const verifyOldLogin = createMockReqRes({
+      method: 'POST',
+      body: {
+        username: 'rec_user',
+        A: oldSrp.A,
+        M1: oldSrp.M1,
+        srpSessionToken: oldSrp.srpSessionToken,
+      },
+    });
+    await loginHandler(verifyOldLogin.req, verifyOldLogin.res);
+    expect(verifyOldLogin.getResult().statusCode).toBe(401);
+    const newSrp = await runSrpHandshake('rec_user', 'RecoveredNewPass99!');
+    const verifyNewLogin = createMockReqRes({
+      method: 'POST',
+      body: {
+        username: 'rec_user',
+        A: newSrp.A,
+        M1: newSrp.M1,
+        srpSessionToken: newSrp.srpSessionToken,
+      },
+    });
+    await loginHandler(verifyNewLogin.req, verifyNewLogin.res);
+    expect(verifyNewLogin.getResult().statusCode).toBe(200);
+  });
+
+  it('hides future scheduled messages from recipients until due/sent now and preserves silent send flags', async () => {
+    const mk = async (uname: string, idx: number) => {
+      const s = createMockReqRes({
+        method: 'POST',
+        headers: {
+          'x-forwarded-for': `10.89.1.${idx}`,
+          'x-outpost-device': `sched-dev-${idx}-111111`,
+        },
+        body: {
+          username: uname,
+          displayName: uname,
+          srpSalt: SAMPLE_SRP.srpSalt,
+          srpVerifier: SAMPLE_SRP.srpVerifier,
+          identityPublicKey: `${uname}-pk`.padEnd(32, 'x'),
+          signingPublicKey: `${uname}-sp`.padEnd(32, 'y'),
+          encryptedPrivateKeys: 'argon2id-aes256gcm:s:c',
+          keySalt: 'k'.repeat(32),
+        },
+      });
+      await signupHandler(s.req, s.res);
+      const res = s.getResult();
+      expect(res.statusCode).toBe(201);
+      return {
+        userId: (res.jsonBody as { user: { id: string } }).user.id,
+        cookies: extractCookies(res.outHeaders),
+      };
+    };
+
+    const alice = await mk('sched_alice', 1);
+    const bob = await mk('sched_bob', 2);
+
+    const cReq = createMockReqRes({
+      method: 'POST',
+      cookies: alice.cookies,
+      headers: { 'x-outpost-csrf': alice.cookies.outpost_csrf },
+      body: { peerUsername: 'sched_bob' },
+    });
+    await conversationsHandler(cReq.req, cReq.res);
+    expect(cReq.getResult().statusCode).toBe(200);
+    const convId = (cReq.getResult().jsonBody as { conversation: { id: string } }).conversation.id;
+
+    // 1. Send silent message
+    const silentReq = createMockReqRes({
+      method: 'POST',
+      cookies: alice.cookies,
+      headers: { 'x-outpost-csrf': alice.cookies.outpost_csrf },
+      body: {
+        conversationId: convId,
+        clientMsgId: '22222222-2222-4222-8222-222222222201',
+        ciphertext: 'cipher-silent-123',
+        iv: 'iv12345678901234',
+        aad: `${convId}:${alice.userId}:22222222-2222-4222-8222-222222222201`,
+        signature: 's'.repeat(64),
+        silent: true,
+      },
+    });
+    await messagesHandler(silentReq.req, silentReq.res);
+    expect(silentReq.getResult().statusCode).toBe(201);
+    expect(
+      (silentReq.getResult().jsonBody as { message: { isSilent?: boolean } }).message.isSilent
+    ).toBe(true);
+
+    // 2. Schedule message 1 hour in the future
+    const futureIso = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+    const schedReq = createMockReqRes({
+      method: 'POST',
+      cookies: alice.cookies,
+      headers: { 'x-outpost-csrf': alice.cookies.outpost_csrf },
+      body: {
+        conversationId: convId,
+        clientMsgId: '22222222-2222-4222-8222-222222222202',
+        ciphertext: 'cipher-sched-1234',
+        iv: 'iv12345678901235',
+        aad: `${convId}:${alice.userId}:22222222-2222-4222-8222-222222222202`,
+        signature: 's'.repeat(64),
+        scheduledFor: futureIso,
+      },
+    });
+    await messagesHandler(schedReq.req, schedReq.res);
+    expect(schedReq.getResult().statusCode).toBe(201);
+    const schedId = (schedReq.getResult().jsonBody as { message: { id: string } }).message.id;
+
+    // Alice sees 2 messages (silent + pending scheduled)
+    const aliceList = createMockReqRes({
+      method: 'GET',
+      cookies: alice.cookies,
+      query: { conversationId: convId },
+    });
+    await messagesHandler(aliceList.req, aliceList.res);
+    expect((aliceList.getResult().jsonBody as { messages: unknown[] }).messages).toHaveLength(2);
+
+    // Bob ONLY sees 1 message (silent) while scheduled message is in the future
+    const bobListBefore = createMockReqRes({
+      method: 'GET',
+      cookies: bob.cookies,
+      query: { conversationId: convId },
+    });
+    await messagesHandler(bobListBefore.req, bobListBefore.res);
+    expect((bobListBefore.getResult().jsonBody as { messages: unknown[] }).messages).toHaveLength(1);
+
+    // Bob cannot force-dispatch Alice's scheduled message -> 403
+    const bobSendNow = createMockReqRes({
+      method: 'PATCH',
+      cookies: bob.cookies,
+      headers: { 'x-outpost-csrf': bob.cookies.outpost_csrf },
+      query: { id: schedId },
+      body: { action: 'send_now' },
+    });
+    await messageByIdHandler(bobSendNow.req, bobSendNow.res);
+    expect(bobSendNow.getResult().statusCode).toBe(403);
+
+    // Alice clicks "Send Now" -> Bob immediately receives it
+    const aliceSendNow = createMockReqRes({
+      method: 'PATCH',
+      cookies: alice.cookies,
+      headers: { 'x-outpost-csrf': alice.cookies.outpost_csrf },
+      query: { id: schedId },
+      body: { action: 'send_now' },
+    });
+    await messageByIdHandler(aliceSendNow.req, aliceSendNow.res);
+    expect(aliceSendNow.getResult().statusCode).toBe(200);
+
+    const bobListAfter = createMockReqRes({
+      method: 'GET',
+      cookies: bob.cookies,
+      query: { conversationId: convId },
+    });
+    await messagesHandler(bobListAfter.req, bobListAfter.res);
+    expect((bobListAfter.getResult().jsonBody as { messages: unknown[] }).messages).toHaveLength(2);
   });
 });

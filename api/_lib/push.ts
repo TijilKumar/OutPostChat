@@ -46,6 +46,7 @@ export interface PrivacyPushPayload {
   senderDisplayName: string;
   conversationId: string;
   callId?: string;
+  silent?: boolean;
 }
 
 /**
@@ -80,7 +81,10 @@ export async function sendPrivacySafePush(
               keys: { p256dh: sub.p256dh, auth: sub.auth },
             },
             bodyStr,
-            { TTL: payload.type === 'call' ? 45 : 3600, urgency: payload.type === 'call' ? 'high' : 'normal' }
+            {
+              TTL: payload.type === 'call' ? 45 : 3600,
+              urgency: payload.type === 'call' ? 'high' : payload.silent ? 'very-low' : 'normal',
+            }
           );
         } catch (err: unknown) {
           const status = (err as { statusCode?: number })?.statusCode;
@@ -106,7 +110,10 @@ export async function sendPrivacySafePush(
             keys: { p256dh: sub.p256dh, auth: sub.auth },
           },
           bodyStr,
-          { TTL: payload.type === 'call' ? 45 : 3600, urgency: payload.type === 'call' ? 'high' : 'normal' }
+          {
+            TTL: payload.type === 'call' ? 45 : 3600,
+            urgency: payload.type === 'call' ? 'high' : payload.silent ? 'very-low' : 'normal',
+          }
         );
       } catch (err: unknown) {
         const status = (err as { statusCode?: number })?.statusCode;

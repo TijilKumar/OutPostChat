@@ -99,7 +99,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         created_at: string;
       }
       const lastMsgByConv = new Map<string, DirectMsgRow>();
-      for (const m of (recentMsgs ?? []) as DirectMsgRow[]) {
+      for (const m of (recentMsgs ?? []) as Array<DirectMsgRow & { scheduled_for?: string | null }>) {
+        if (m.scheduled_for && new Date(m.scheduled_for).getTime() > Date.now()) continue;
         if (!lastMsgByConv.has(m.conversation_id)) {
           lastMsgByConv.set(m.conversation_id, m);
         }
@@ -243,6 +244,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           const myMemMap = new Map(myGroupMemberships.map((m) => [m.group_id, m]));
           const lastGroupMsgMap = new Map<string, NonNullable<typeof recentGroupMsgs>[number]>();
           for (const gm of recentGroupMsgs ?? []) {
+            const sf = (gm as { scheduled_for?: string | null }).scheduled_for;
+            if (sf && new Date(sf).getTime() > Date.now()) continue;
             if (!lastGroupMsgMap.has(gm.group_id)) {
               lastGroupMsgMap.set(gm.group_id, gm);
             }
@@ -352,7 +355,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         const peer = db.users.find((u) => u.id === peerId);
         if (!peer) return null;
         const visibleMsgs = db.messages.filter(
-          (m) => m.conversation_id === c.id && !m.deleted_for_users.includes(auth.user.id)
+          (m) =>
+            m.conversation_id === c.id &&
+            !m.deleted_for_users.includes(auth.user.id) &&
+            (!m.scheduled_for || new Date(m.scheduled_for).getTime() <= nowMs)
         );
         const lm = visibleMsgs[visibleMsgs.length - 1] ?? null;
         const unreadCount = visibleMsgs.filter(
@@ -429,6 +435,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           (m) =>
             m.group_id === g.id &&
             !m.deleted_for_users.includes(auth.user.id) &&
+            (!m.scheduled_for || new Date(m.scheduled_for).getTime() <= nowMs) &&
             (!m.expires_at || new Date(m.expires_at).getTime() > nowMs)
         );
         const lm = visibleGMsgs[visibleGMsgs.length - 1] ?? null;

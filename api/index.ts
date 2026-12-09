@@ -7,6 +7,7 @@ import authLogin from './_handlers/auth/login.js';
 import authLoginInit from './_handlers/auth/login-init.js';
 import authLogout from './_handlers/auth/logout.js';
 import authMe from './_handlers/auth/me.js';
+import authRecovery from './_handlers/auth/recovery.js';
 import authSignup from './_handlers/auth/signup.js';
 import botAnnouncements from './_handlers/bot/announcements.js';
 import callsSignal from './_handlers/calls/signal.js';
@@ -40,6 +41,7 @@ const STATIC_ROUTES: Record<string, Handler> = {
   'auth/login-init': authLoginInit,
   'auth/logout': authLogout,
   'auth/me': authMe,
+  'auth/recovery': authRecovery,
   'auth/signup': authSignup,
   'bot/announcements': botAnnouncements,
   'calls/signal': callsSignal,

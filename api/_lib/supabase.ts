@@ -57,6 +57,10 @@ export interface SandboxDb {
     is_banned: boolean;
     ban_reason: string | null;
     is_verified?: boolean;
+    recovery_srp_salt?: string | null;
+    recovery_srp_verifier?: string | null;
+    recovery_encrypted_keys?: string | null;
+    recovery_key_salt?: string | null;
     storage_bytes_used: number;
     last_seen_at: string;
     created_at: string;
@@ -112,6 +116,8 @@ export interface SandboxDb {
     is_edited: boolean;
     edited_at: string | null;
     status: 'sent' | 'delivered' | 'read';
+    is_silent?: boolean;
+    scheduled_for?: string | null;
     reactions: Record<string, string>;
     deleted_for_users: string[];
     expires_at: string | null;
@@ -204,6 +210,8 @@ export interface SandboxDb {
     media_size_bytes: number;
     is_edited: boolean;
     edited_at: string | null;
+    is_silent?: boolean;
+    scheduled_for?: string | null;
     reactions: Record<string, string>;
     deleted_for_users: string[];
     expires_at: string | null;

@@ -32,9 +32,10 @@ self.addEventListener('push', (event) => {
     icon: '/logo.png',
     badge: '/logo.png',
     tag: isCall ? `outpost-call-${data.callId || 'live'}` : `outpost-msg-${data.conversationId || 'chat'}`,
-    renotify: true,
+    renotify: !data.silent,
+    silent: Boolean(data.silent),
     requireInteraction: isCall,
-    vibrate: isCall ? [350, 150, 350, 150, 350] : [180, 80, 180],
+    vibrate: data.silent ? [] : isCall ? [350, 150, 350, 150, 350] : [180, 80, 180],
     data: {
       url: '/',
       type: data.type || 'message',

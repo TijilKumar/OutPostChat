@@ -603,6 +603,7 @@ export interface AuthenticatedContext {
     keySalt: string;
     isBanned: boolean;
     isVerified?: boolean;
+    hasRecoverySetup?: boolean;
     storageBytesUsed: number;
     lastSeenAt: string;
     createdAt: string;
@@ -642,25 +643,11 @@ export async function authenticateRequest(
       return null;
     }
 
-    const primaryUserRes = await sb
+    const { data: user } = await sb
       .from('users')
-      .select(
-        'id, username, display_name, bio, avatar_url, role, identity_public_key, signing_public_key, encrypted_private_keys, key_salt, is_banned, is_verified, storage_bytes_used, last_seen_at, created_at'
-      )
+      .select('*')
       .eq('id', session.user_id)
       .maybeSingle();
-
-    let user = primaryUserRes.data as (typeof primaryUserRes.data & { is_verified?: boolean }) | null;
-    if (primaryUserRes.error) {
-      const fallbackUserRes = await sb
-        .from('users')
-        .select(
-          'id, username, display_name, bio, avatar_url, role, identity_public_key, signing_public_key, encrypted_private_keys, key_salt, is_banned, storage_bytes_used, last_seen_at, created_at'
-        )
-        .eq('id', session.user_id)
-        .maybeSingle();
-      user = fallbackUserRes.data ? { ...fallbackUserRes.data, is_verified: false } : null;
-    }
 
     if (!user || user.is_banned) return null;
 
@@ -671,6 +658,12 @@ export async function authenticateRequest(
 
     // Touch last_seen_at best-effort
     void sb.from('users').update({ last_seen_at: new Date().toISOString() }).eq('id', user.id);
+
+    const extUser = user as typeof user & {
+      is_verified?: boolean;
+      recovery_srp_verifier?: string | null;
+      recovery_encrypted_keys?: string | null;
+    };
 
     return {
       sessionId: session.id,
@@ -686,7 +679,8 @@ export async function authenticateRequest(
         encryptedPrivateKeys: user.encrypted_private_keys,
         keySalt: user.key_salt,
         isBanned: user.is_banned,
-        isVerified: Boolean(user.is_verified) || user.username === 'blaze' || user.role === 'SUPER_ADMIN',
+        isVerified: Boolean(extUser.is_verified) || user.username === 'blaze' || user.role === 'SUPER_ADMIN',
+        hasRecoverySetup: Boolean(extUser.recovery_srp_verifier && extUser.recovery_encrypted_keys),
         storageBytesUsed: Number(user.storage_bytes_used ?? 0),
         lastSeenAt: user.last_seen_at,
         createdAt: user.created_at,
@@ -725,6 +719,7 @@ export async function authenticateRequest(
       keySalt: user.key_salt,
       isBanned: user.is_banned,
       isVerified: Boolean(user.is_verified) || user.username === 'blaze' || user.role === 'SUPER_ADMIN',
+      hasRecoverySetup: Boolean(user.recovery_srp_verifier && user.recovery_encrypted_keys),
       storageBytesUsed: user.storage_bytes_used,
       lastSeenAt: user.last_seen_at,
       createdAt: user.created_at,

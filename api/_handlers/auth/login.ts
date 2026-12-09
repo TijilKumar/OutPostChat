@@ -150,6 +150,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         avatarUrl: user.avatar_url,
         role: user.role,
         isVerified: Boolean((user as { is_verified?: boolean }).is_verified) || user.username === 'blaze' || user.role === 'SUPER_ADMIN',
+        hasRecoverySetup: Boolean(
+          (user as { recovery_srp_verifier?: string | null }).recovery_srp_verifier &&
+            (user as { recovery_encrypted_keys?: string | null }).recovery_encrypted_keys
+        ),
         identityPublicKey: user.identity_public_key,
         signingPublicKey: user.signing_public_key,
         encryptedPrivateKeys: user.encrypted_private_keys,
@@ -203,6 +207,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       avatarUrl: user.avatar_url,
       role: user.role,
       isVerified: Boolean(user.is_verified) || user.username === 'blaze' || user.role === 'SUPER_ADMIN',
+      hasRecoverySetup: Boolean(user.recovery_srp_verifier && user.recovery_encrypted_keys),
       identityPublicKey: user.identity_public_key,
       signingPublicKey: user.signing_public_key,
       encryptedPrivateKeys: user.encrypted_private_keys,

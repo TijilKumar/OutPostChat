@@ -124,6 +124,40 @@ async function deriveKekFromPassword(
 }
 
 /**
+ * Wraps an existing X25519 + Ed25519 keypair bundle with Argon2id + AES-256-GCM.
+ */
+export async function wrapPrivateKeysWithPassword(
+  privateKeys: DecryptedPrivateKeys,
+  password: string
+): Promise<{
+  encryptedPrivateKeys: string;
+  keySalt: string;
+}> {
+  const salt = randomBytes(16);
+  const iv = randomBytes(12);
+  const kek = await deriveKekFromPassword(password, salt, KDF_PARAMS);
+
+  const ciphertextBuf = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv: toArrayBuffer(iv) },
+    kek,
+    toArrayBuffer(utf8Bytes(JSON.stringify(privateKeys)))
+  );
+
+  const envelope: EncryptedKeyEnvelope = {
+    v: 1,
+    alg: 'argon2id-aes256gcm',
+    iv: toBase64(iv),
+    ct: toBase64(new Uint8Array(ciphertextBuf)),
+    params: KDF_PARAMS,
+  };
+
+  return {
+    encryptedPrivateKeys: JSON.stringify(envelope),
+    keySalt: toBase64(salt),
+  };
+}
+
+/**
  * Generates X25519 identity/exchange + Ed25519 signing keypairs in browser,
  * then encrypts the private keys with an Argon2id-derived KEK using AES-256-GCM.
  */
@@ -145,29 +179,13 @@ export async function generateUserKeyBundle(password: string): Promise<{
     signingPrivateKey: toBase64(signingPriv),
   };
 
-  const salt = randomBytes(16);
-  const iv = randomBytes(12);
-  const kek = await deriveKekFromPassword(password, salt, KDF_PARAMS);
-
-  const ciphertextBuf = await crypto.subtle.encrypt(
-    { name: 'AES-GCM', iv: toArrayBuffer(iv) },
-    kek,
-    toArrayBuffer(utf8Bytes(JSON.stringify(privateKeys)))
-  );
-
-  const envelope: EncryptedKeyEnvelope = {
-    v: 1,
-    alg: 'argon2id-aes256gcm',
-    iv: toBase64(iv),
-    ct: toBase64(new Uint8Array(ciphertextBuf)),
-    params: KDF_PARAMS,
-  };
+  const wrapped = await wrapPrivateKeysWithPassword(privateKeys, password);
 
   return {
     identityPublicKey: toBase64(identityPub),
     signingPublicKey: toBase64(signingPub),
-    encryptedPrivateKeys: JSON.stringify(envelope),
-    keySalt: toBase64(salt),
+    encryptedPrivateKeys: wrapped.encryptedPrivateKeys,
+    keySalt: wrapped.keySalt,
     privateKeys,
   };
 }

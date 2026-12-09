@@ -21,6 +21,7 @@ export interface AuthSessionUser extends PublicUser {
   role: UserRole;
   encryptedPrivateKeys: string;
   keySalt: string;
+  hasRecoverySetup?: boolean;
 }
 
 export interface DecryptedPrivateKeys {
@@ -36,7 +37,8 @@ export type MessageKind =
   | 'video'
   | 'voice'
   | 'file'
-  | 'poll';
+  | 'poll'
+  | 'recovery';
 
 export interface EncryptedMediaMeta {
   storagePath: string;
@@ -62,12 +64,19 @@ export interface DecryptedMessagePayload {
   kind: MessageKind;
   text?: string;
   poll?: EncryptedPollData;
+  recoveryKit?: {
+    phrase: string;
+    opkeyContent: string;
+    username: string;
+    createdAt: string;
+  };
   replyToId?: string;
   replyPreview?: {
     senderUsername: string;
     snippet: string;
   };
   forwardedFrom?: string;
+  silent?: boolean;
   viewOnce?: boolean;
   stickerPackId?: string;
   stickerId?: string;
@@ -94,6 +103,8 @@ export interface EncryptedMessageRecord {
   mediaSizeBytes?: number;
   isEdited: boolean;
   editedAt?: string | null;
+  isSilent?: boolean;
+  scheduledFor?: string | null;
   status: DeliveryStatus;
   reactions: Record<string, string>; // userId -> encrypted or plain emoji token
   expiresAt?: string | null;

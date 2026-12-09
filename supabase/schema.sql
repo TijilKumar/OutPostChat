@@ -398,3 +398,26 @@ ALTER TABLE public.users
 
 ALTER TABLE public.groups
   ADD COLUMN IF NOT EXISTS is_verified BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- ------------------------------------------------------------------------------
+-- 18. Zero-Knowledge Account Recovery (12-Word Recovery Phrase / .opkey Vault)
+-- ------------------------------------------------------------------------------
+ALTER TABLE public.users
+  ADD COLUMN IF NOT EXISTS recovery_srp_salt TEXT,
+  ADD COLUMN IF NOT EXISTS recovery_srp_verifier TEXT,
+  ADD COLUMN IF NOT EXISTS recovery_encrypted_keys TEXT,
+  ADD COLUMN IF NOT EXISTS recovery_key_salt TEXT;
+
+-- ------------------------------------------------------------------------------
+-- 19. Silent & Scheduled Messages
+-- ------------------------------------------------------------------------------
+ALTER TABLE public.messages
+  ADD COLUMN IF NOT EXISTS is_silent BOOLEAN NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS scheduled_for TIMESTAMPTZ;
+
+ALTER TABLE public.group_messages
+  ADD COLUMN IF NOT EXISTS is_silent BOOLEAN NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS scheduled_for TIMESTAMPTZ;
+
+CREATE INDEX IF NOT EXISTS idx_messages_scheduled ON public.messages (scheduled_for) WHERE scheduled_for IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_group_messages_scheduled ON public.group_messages (scheduled_for) WHERE scheduled_for IS NOT NULL;

@@ -60,6 +60,12 @@ interface AppState {
   // System banner / state
   systemState: SystemBannerState;
   toasts: ToastItem[];
+  pendingRecoveryKit: {
+    phrase: string;
+    opkeyContent: string;
+    username: string;
+    createdAt: string;
+  } | null;
 
   // Actions
   setAuthUser: (user: AuthSessionUser | null, keys?: DecryptedPrivateKeys | null) => void;
@@ -98,6 +104,9 @@ interface AppState {
   setSystemState: (state: SystemBannerState) => void;
   pushToast: (title: string, tone?: ToastItem['tone']) => void;
   dismissToast: (id: string) => void;
+  setPendingRecoveryKit: (
+    kit: { phrase: string; opkeyContent: string; username: string; createdAt: string } | null
+  ) => void;
   resetSessionState: () => void;
 }
 
@@ -155,6 +164,7 @@ export const useAppStore = create<AppState>((set) => ({
     broadcastBanner: '',
   },
   toasts: [],
+  pendingRecoveryKit: null,
 
   setAuthUser: (user, keys) =>
     set((s) => ({
@@ -397,11 +407,14 @@ export const useAppStore = create<AppState>((set) => ({
       toasts: s.toasts.filter((t) => t.id !== id),
     })),
 
+  setPendingRecoveryKit: (pendingRecoveryKit) => set({ pendingRecoveryKit }),
+
   resetSessionState: () =>
     set({
       user: null,
       privateKeys: null,
       needsKeyUnlock: false,
+      pendingRecoveryKit: null,
       conversations: [],
       conversationsLoading: false,
       conversationsLoaded: false,

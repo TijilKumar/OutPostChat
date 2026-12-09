@@ -15,7 +15,15 @@ import {
   generateUserKeyBundle,
   importGroupAesKey,
   unlockPrivateKeys,
+  wrapPrivateKeysWithPassword,
 } from './crypto';
+import {
+  buildOpkeyBackupContent,
+  createRecoveryMaterial,
+  generateRecoveryPhrase,
+  parseOpkeyBackupContent,
+  unlockPrivateKeysWithRecoveryPhrase,
+} from './recovery';
 
 describe('Zero-Knowledge Client Cryptography (src/lib/crypto.ts)', () => {
   it('generates X25519 + Ed25519 keypairs, wraps with Argon2id+AES-GCM, and unlocks only with correct password', async () => {
@@ -248,5 +256,45 @@ describe('Zero-Knowledge Client Cryptography (src/lib/crypto.ts)', () => {
         wrappedEnvelope: wrappedForBob,
       })
     ).rejects.toThrow();
+  });
+
+  it('creates 12-word recovery material, exports/parses .opkey backup, and recovers private keys cleanly', async () => {
+    const bundle = await generateUserKeyBundle('InitialPass99!');
+    const phrase = generateRecoveryPhrase();
+    expect(phrase.split(' ')).toHaveLength(12);
+
+    const material = await createRecoveryMaterial('recover_alice', bundle.privateKeys, phrase);
+    expect(material.recoveryEncryptedKeys).toContain('argon2id-aes256gcm');
+
+    const { opkeyContent } = buildOpkeyBackupContent('recover_alice', phrase);
+    const parsed = parseOpkeyBackupContent(opkeyContent);
+    expect(parsed.username).toBe('recover_alice');
+    expect(parsed.recoveryPhrase).toBe(phrase);
+
+    const recoveredKeys = await unlockPrivateKeysWithRecoveryPhrase(
+      parsed.recoveryPhrase,
+      material.recoveryKeySalt,
+      material.recoveryEncryptedKeys
+    );
+    expect(recoveredKeys).toEqual(bundle.privateKeys);
+
+    // Wrong phrase must fail AEAD decryption
+    const wrongPhrase = generateRecoveryPhrase();
+    await expect(
+      unlockPrivateKeysWithRecoveryPhrase(
+        wrongPhrase,
+        material.recoveryKeySalt,
+        material.recoveryEncryptedKeys
+      )
+    ).rejects.toThrow();
+
+    // Re-wrap recovered keys under a new password cleanly
+    const rewrapped = await wrapPrivateKeysWithPassword(recoveredKeys, 'BrandNewPass2026!');
+    const unlockedWithNewPass = await unlockPrivateKeys(
+      'BrandNewPass2026!',
+      rewrapped.keySalt,
+      rewrapped.encryptedPrivateKeys
+    );
+    expect(unlockedWithNewPass).toEqual(bundle.privateKeys);
   });
 });
