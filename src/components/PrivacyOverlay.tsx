@@ -50,7 +50,7 @@ export const PrivacyOverlay: React.FC = () => {
       </AnimatePresence>
 
       {/* Floating Toasts */}
-      <div className="fixed top-4 right-4 z-[95] flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0">
+      <div className="fixed top-3 inset-x-0 sm:inset-x-auto sm:top-4 sm:right-4 z-[95] flex flex-col items-center sm:items-end gap-2 sm:max-w-sm w-full pointer-events-none px-4 sm:px-0 pt-safe">
         <AnimatePresence>
           {toasts.map((t) => {
             const Icon =
@@ -63,27 +63,28 @@ export const PrivacyOverlay: React.FC = () => {
                 : Info;
             const toneClasses =
               t.tone === 'warning'
-                ? 'border-amber-500/40 bg-amber-950/90 text-amber-100'
+                ? 'border-amber-400/35 bg-amber-950/88 text-amber-100'
                 : t.tone === 'danger'
-                ? 'border-rose-500/40 bg-rose-950/90 text-rose-100'
+                ? 'border-rose-400/35 bg-rose-950/88 text-rose-100'
                 : t.tone === 'success'
-                ? 'border-emerald-500/40 bg-emerald-950/90 text-emerald-100'
-                : 'border-sky-500/30 bg-[#17212B]/95 text-slate-100';
+                ? 'border-emerald-400/35 bg-emerald-950/88 text-emerald-100'
+                : 'border-sky-400/25 bg-[#17212B]/90 text-slate-100';
 
             return (
               <motion.div
                 key={t.id}
-                initial={{ opacity: 0, y: -12, scale: 0.96 }}
+                initial={{ opacity: 0, y: -14, scale: 0.94 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: -8, scale: 0.96 }}
-                className={`pointer-events-auto flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border shadow-xl backdrop-blur-md text-xs font-medium ${toneClasses}`}
+                exit={{ opacity: 0, y: -10, scale: 0.94 }}
+                transition={{ type: 'spring', stiffness: 440, damping: 30 }}
+                className={`pointer-events-auto flex items-center gap-2.5 px-4 py-2.5 rounded-2xl border shadow-[0_12px_32px_rgba(0,0,0,0.42)] backdrop-blur-xl text-xs font-medium max-w-[340px] w-full sm:w-auto ${toneClasses}`}
               >
                 <Icon className="w-4 h-4 shrink-0" />
-                <span className="flex-1">{t.title}</span>
+                <span className="flex-1 leading-snug">{t.title}</span>
                 <button
                   type="button"
                   onClick={() => dismissToast(t.id)}
-                  className="opacity-70 hover:opacity-100 cursor-pointer"
+                  className="opacity-70 hover:opacity-100 cursor-pointer p-0.5 rounded-full hover:bg-white/10 transition"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>

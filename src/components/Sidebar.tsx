@@ -702,12 +702,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
           {sortedConversations.length === 0 ? (
             conversationsLoading || (!conversationsLoaded && !conversationsError) ? (
-              <div className="flex flex-col items-center justify-center text-center px-6 py-20">
-                <div className="w-10 h-10 rounded-full border-[3px] border-[var(--tg-accent)]/25 border-t-[var(--tg-accent)] animate-spin mb-4" />
-                <p className="text-[14.5px] font-semibold">Loading encrypted chats...</p>
-                <p className="text-xs text-[var(--tg-muted)] mt-1">
-                  Syncing zero-knowledge conversations
-                </p>
+              <div className="py-2 px-2 space-y-1">
+                {Array.from({ length: 7 }).map((_, i) => (
+                  <div
+                    key={i}
+                    className="flex items-center gap-3 px-3 py-2.5 rounded-xl animate-pulse"
+                    style={{ animationDelay: `${i * 55}ms` }}
+                  >
+                    <div className="w-12 h-12 rounded-full bg-[var(--tg-surface)] shrink-0" />
+                    <div className="flex-1 min-w-0 space-y-2">
+                      <div className="flex items-center justify-between gap-4">
+                        <div className="h-3.5 w-28 rounded-full bg-[var(--tg-surface)]" />
+                        <div className="h-2.5 w-10 rounded-full bg-[var(--tg-surface)]" />
+                      </div>
+                      <div className="h-3 w-44 max-w-[85%] rounded-full bg-[var(--tg-surface)]/75" />
+                    </div>
+                  </div>
+                ))}
               </div>
             ) : conversationsError ? (
               <div className="flex flex-col items-center justify-center text-center px-6 py-20">
@@ -783,9 +794,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       longPressTimerRef.current = null;
                     }
                   }}
-                  className={`group relative flex items-center gap-3 px-3.5 py-2.5 md:mx-2 md:my-0.5 md:px-2.5 md:py-2 md:rounded-[12px] cursor-pointer transition-colors duration-150 ${
+                  className={`group relative flex items-center gap-3 px-3.5 py-2.5 md:mx-2 md:my-0.5 md:px-2.5 md:py-2 md:rounded-[13px] cursor-pointer transition-all duration-150 active:scale-[0.985] ${
                     isSelected
-                      ? 'md:bg-[var(--tg-active-row)] md:text-[var(--tg-active-row-text)] bg-[var(--tg-surface)]'
+                      ? 'md:bg-[var(--tg-active-row)] md:text-[var(--tg-active-row-text)] md:shadow-[0_4px_14px_rgba(51,144,236,0.22)] bg-[var(--tg-surface)]'
                       : 'hover:bg-[var(--tg-surface-hover)] active:bg-[var(--tg-surface)]'
                   }`}
                 >
@@ -966,7 +977,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {!isSearching && (
         <nav
           aria-label="Primary navigation"
-          className="md:hidden absolute bottom-3 left-3 right-3 z-20 h-[62px] rounded-[28px] bg-[var(--tg-sidebar)]/94 dark:bg-[#17212B]/94 backdrop-blur-xl border border-[var(--tg-border)] shadow-[0_10px_32px_rgba(0,0,0,0.42)] flex items-center justify-around px-1.5"
+          className="md:hidden absolute bottom-3 left-3 right-3 z-20 h-[62px] rounded-[28px] tg-glass border border-[var(--tg-border)] shadow-[0_12px_36px_rgba(0,0,0,0.45)] flex items-center justify-around px-1.5"
         >
           <button
             type="button"

@@ -5,6 +5,7 @@ import {
   BadgeCheck,
   ChevronDown,
   Clock,
+  Download,
   FileText,
   Flame,
   Forward,
@@ -1064,9 +1065,9 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         )}
 
         {/* =================================================================== */}
-        {/* CHAT TOP BAR: Clean Unified Header (No clipping, crisp contrast)    */}
+        {/* CHAT TOP BAR: Frosted Glass Unified Header (Crisp & Seamless)       */}
         {/* =================================================================== */}
-        <header className="relative z-20 min-h-[56px] px-2.5 md:px-4 py-1.5 bg-[var(--tg-header-desktop)] text-[var(--tg-text)] border-b border-[var(--tg-border)] flex items-center justify-between gap-2 shrink-0 pt-safe">
+        <header className="relative z-20 min-h-[56px] px-2.5 md:px-4 py-1.5 tg-glass text-[var(--tg-text)] border-b border-[var(--tg-border)] flex items-center justify-between gap-2 shrink-0 pt-safe">
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
@@ -1437,7 +1438,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 <React.Fragment key={msg.id}>
                   {showDatePill && (
                     <div className="flex justify-center my-3 pointer-events-none">
-                      <span className="px-3 py-0.5 rounded-full bg-black/45 dark:bg-black/55 text-white text-[11.5px] font-medium shadow-sm">
+                      <span className="px-3.5 py-0.5 rounded-full bg-black/48 dark:bg-black/58 backdrop-blur-md border border-white/10 text-white text-[11.5px] font-medium shadow-sm">
                         {curDate}
                       </span>
                     </div>
@@ -1494,10 +1495,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               initial={{ opacity: 0, scale: 0.75, y: 12 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.75, y: 12 }}
-              transition={{ duration: 0.16 }}
+              whileTap={{ scale: 0.9 }}
+              transition={{ type: 'spring', stiffness: 420, damping: 28 }}
               type="button"
               onClick={() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })}
-              className="absolute right-4 bottom-20 z-20 w-10 h-10 rounded-full bg-[var(--tg-sidebar)] border border-[var(--tg-border)] shadow-lg flex items-center justify-center text-[var(--tg-muted)] hover:text-[var(--tg-accent)] cursor-pointer"
+              className="absolute right-4 bottom-20 z-20 w-10 h-10 rounded-full tg-glass border border-[var(--tg-border)] shadow-[0_8px_24px_rgba(0,0,0,0.28)] flex items-center justify-center text-[var(--tg-muted)] hover:text-[var(--tg-accent)] cursor-pointer transition-colors"
               aria-label="Scroll to latest messages"
             >
               <ChevronDown className="w-5 h-5" />
@@ -1663,11 +1665,16 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               </AnimatePresence>
 
               {recording ? (
-                <div className="flex-1 flex items-center justify-between px-4 py-2 rounded-2xl bg-[var(--tg-sidebar)] md:shadow-lg border border-rose-500/35">
+                <div className="flex-1 flex items-center justify-between px-4 py-2 rounded-2xl tg-glass md:shadow-lg border border-rose-500/35">
                   <div className="flex items-center gap-2.5">
                     <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse" />
+                    <span className="flex items-end gap-[2px] h-3.5" aria-hidden="true">
+                      <span className="w-[2.5px] h-2 rounded-full bg-rose-400 tg-dot-1" />
+                      <span className="w-[2.5px] h-3.5 rounded-full bg-rose-500 tg-dot-2" />
+                      <span className="w-[2.5px] h-2.5 rounded-full bg-rose-400 tg-dot-3" />
+                    </span>
                     <span className="text-xs font-semibold text-rose-500 dark:text-rose-300 tabular-nums">
-                      Recording voice • {recSec}s
+                      {recSec}s • Recording voice
                     </span>
                   </div>
                   <div className="flex items-center gap-2">
@@ -1693,8 +1700,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   onSubmit={handleSendText}
                   className="flex-1 min-w-0 flex items-end gap-2"
                 >
-                  {/* Input Pill (Rounded Surface Pill on Mobile, Floating Tail on Desktop) */}
-                  <div className="relative flex-1 min-w-0 flex items-center gap-1 bg-[var(--tg-surface)]/85 border border-[var(--tg-border)] rounded-[24px] px-1.5 py-0.5 md:border-0 md:bg-[var(--tg-sidebar)] md:rounded-[22px] md:rounded-br-[4px] md:px-2 md:py-1 md:shadow-[0_2px_10px_rgba(0,0,0,0.16)]">
+                  {/* Input Pill (Frosted Surface Pill on Mobile, Floating Tail on Desktop) */}
+                  <div className="relative flex-1 min-w-0 flex items-center gap-1 bg-[var(--tg-surface)]/88 backdrop-blur-lg border border-[var(--tg-border)] focus-within:border-[var(--tg-accent)]/50 rounded-[24px] px-1.5 py-0.5 md:border-0 md:bg-[var(--tg-sidebar)]/94 md:backdrop-blur-xl md:rounded-[22px] md:rounded-br-[4px] md:px-2 md:py-1 md:shadow-[0_4px_16px_rgba(0,0,0,0.18)] transition-colors">
                     {/* Desktop Composer Tail */}
                     <svg
                       viewBox="0 0 11 20"
@@ -1929,22 +1936,42 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       {lightbox && (
         <div
           onClick={() => setLightbox(null)}
-          className="fixed inset-0 z-[70] bg-black/92 flex flex-col items-center justify-center p-4"
+          className="fixed inset-0 z-[70] bg-black/92 backdrop-blur-xl flex flex-col items-center justify-center p-4"
         >
-          <button
-            type="button"
-            onClick={() => setLightbox(null)}
-            className="absolute top-4 right-4 p-2.5 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="absolute top-0 inset-x-0 px-4 py-3 pt-safe flex items-center justify-between gap-3 bg-gradient-to-b from-black/75 to-transparent"
           >
-            <X className="w-5 h-5" />
-          </button>
-          <img
+            <span className="text-sm font-medium text-white/90 truncate">{lightbox.title}</span>
+            <div className="flex items-center gap-2 shrink-0">
+              <a
+                href={lightbox.url}
+                download={lightbox.title.replace(/[/\\?%*:|"<>]/g, '_')}
+                className="p-2.5 rounded-full bg-white/12 hover:bg-white/22 text-white transition"
+                title="Download image"
+              >
+                <Download className="w-4 h-4" />
+              </a>
+              <button
+                type="button"
+                onClick={() => setLightbox(null)}
+                className="p-2.5 rounded-full bg-white/12 hover:bg-white/22 text-white cursor-pointer transition"
+                aria-label="Close image preview"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+          <motion.img
+            initial={{ opacity: 0, scale: 0.94 }}
+            animate={{ opacity: 1, scale: 1 }}
+            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
             src={lightbox.url}
             alt={lightbox.title}
             draggable={false}
             onClick={(e) => e.stopPropagation()}
             onContextMenu={(e) => e.preventDefault()}
-            className="max-h-[85vh] max-w-full object-contain rounded-xl shadow-2xl"
+            className="max-h-[82vh] max-w-full object-contain rounded-xl shadow-2xl"
           />
         </div>
       )}

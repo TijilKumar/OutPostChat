@@ -24,7 +24,8 @@
   --tg-tick-read: #4FAE4E;
   --tg-wallpaper-dot: rgba(34, 85, 51, 0.14);
   --tg-unread-muted: #C4C9CC;
-  --tg-shadow-bubble: 0 1px 2px rgba(16, 35, 47, 0.14);
+  --tg-shadow-bubble: 0 1px 2px rgba(16, 35, 47, 0.12), 0 4px 12px rgba(16, 35, 47, 0.04);
+  --tg-glass: rgba(255, 255, 255, 0.84);
 }
 
 html.dark {
@@ -51,7 +52,8 @@ html.dark {
   --tg-tick-read: #6AB2F2;
   --tg-wallpaper-dot: rgba(127, 145, 164, 0.1);
   --tg-unread-muted: #3E546A;
-  --tg-shadow-bubble: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --tg-shadow-bubble: 0 1px 3px rgba(0, 0, 0, 0.34), 0 4px 14px rgba(0, 0, 0, 0.16);
+  --tg-glass: rgba(23, 33, 43, 0.86);
 }
 
 html,
@@ -63,6 +65,9 @@ body,
   background-color: var(--tg-bg);
   color: var(--tg-text);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
   overflow: hidden;
   overscroll-behavior: none;
   -webkit-tap-highlight-color: transparent;
@@ -99,17 +104,46 @@ button,
   -webkit-touch-callout: none;
 }
 
-/* Signature Telegram Outgoing Bubble */
+/* Signature Telegram Outgoing & Incoming Bubbles with crisp hairline sheen */
 .tg-bubble-out {
   background: linear-gradient(135deg, var(--tg-bubble-out-start) 0%, var(--tg-bubble-out-end) 100%);
   color: var(--tg-bubble-out-text);
-  box-shadow: var(--tg-shadow-bubble);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), var(--tg-shadow-bubble);
 }
 
 .tg-bubble-in {
   background-color: var(--tg-bubble-in);
   color: var(--tg-text);
-  box-shadow: var(--tg-shadow-bubble);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), var(--tg-shadow-bubble);
+}
+
+.tg-glass {
+  background-color: var(--tg-glass);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+}
+
+@keyframes tg-flash-highlight {
+  0% {
+    background-color: rgba(78, 164, 246, 0.34);
+  }
+  100% {
+    background-color: rgba(78, 164, 246, 0.12);
+  }
+}
+
+.tg-msg-flash {
+  animation: tg-flash-highlight 0.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tg-mobile-pane,
+  .tg-dot-1,
+  .tg-dot-2,
+  .tg-dot-3 {
+    animation: none !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
 /* Authentic Telegram Wallpapers (Light + Dark tuned) */

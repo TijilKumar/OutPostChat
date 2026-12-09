@@ -170,6 +170,23 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+const GROUP_SENDER_COLORS = [
+  '#4EA4F6',
+  '#FF885E',
+  '#4CC776',
+  '#F2747B',
+  '#B684F0',
+  '#49C6CC',
+];
+
+function groupSenderColor(name: string): string {
+  let hash = 0;
+  for (let i = 0; i < name.length; i++) {
+    hash = (hash * 31 + name.charCodeAt(i)) | 0;
+  }
+  return GROUP_SENDER_COLORS[Math.abs(hash) % GROUP_SENDER_COLORS.length];
+}
+
 function isSafeTenorProxyUrl(url?: string): boolean {
   return Boolean(url && url.startsWith('/api/media/tenor-asset?url='));
 }
@@ -422,6 +439,13 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
 
       setMenuPos({ top: clampedTop, left: clampedLeft, alignRight: isOwn });
     }
+    if (forceOpen && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      try {
+        navigator.vibrate(12);
+      } catch {
+        // Ignore vibrate failures
+      }
+    }
     setMenuOpen((v) => (forceOpen ? true : !v));
   };
 
@@ -615,7 +639,7 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
       }}
       style={swipeX > 0 ? { transform: `translate3d(${swipeX}px, 0, 0)` } : undefined}
       className={`tg-msg-row group relative flex items-end gap-1.5 rounded-xl transition-transform duration-150 ease-out ${
-        isHighlighted ? 'bg-[var(--tg-accent)]/20 py-1 px-1.5' : ''
+        isHighlighted ? 'tg-msg-flash py-1 px-1.5' : ''
       } ${isOwn ? 'justify-end' : 'justify-start'} ${isGroupEnd ? 'mb-2.5' : 'mb-[3px]'}`}
     >
       {swipeX > 14 && (
@@ -681,7 +705,7 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
                 className={`fixed flex flex-col ${menuPos.alignRight ? 'items-end' : 'items-start'}`}
               >
                 {/* Floating Reaction Pill */}
-                <div className="flex items-center gap-1 px-2 py-1.5 mb-2 rounded-full bg-[var(--tg-sidebar)] border border-[var(--tg-border)] shadow-[0_12px_32px_rgba(0,0,0,0.48)]">
+                <div className="flex items-center gap-1 px-2 py-1.5 mb-2 rounded-full tg-glass border border-[var(--tg-border)] shadow-[0_12px_36px_rgba(0,0,0,0.52)]">
                   {REACTION_EMOJIS.map((em) => (
                     <button
                       key={em}
@@ -702,7 +726,7 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
                 </div>
 
                 {/* Floating Telegram Action Menu Card */}
-                <div className="w-[230px] rounded-2xl bg-[var(--tg-sidebar)] text-[var(--tg-text)] border border-[var(--tg-border)] shadow-[0_18px_48px_rgba(0,0,0,0.52)] p-1.5">
+                <div className="w-[235px] rounded-2xl tg-glass text-[var(--tg-text)] border border-[var(--tg-border)] shadow-[0_18px_48px_rgba(0,0,0,0.55)] p-1.5">
                   {actionItems}
                 </div>
               </motion.div>
@@ -750,7 +774,10 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
 
           {/* Group Sender Name */}
           {!isOwn && senderName && (
-            <div className="text-[12px] font-semibold text-[var(--tg-accent)] mb-0.5 leading-snug">
+            <div
+              style={{ color: groupSenderColor(senderName) }}
+              className="text-[12px] font-semibold mb-0.5 leading-snug"
+            >
               {senderName}
             </div>
           )}
@@ -886,10 +913,23 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
                     )}
                   </button>
                   <div className="flex-1">
-                    <div className="flex items-end gap-[2.5px] h-5">
+                    <div
+                      onClick={(e) => {
+                        if (!audioRef.current || !Number.isFinite(audioRef.current.duration) || audioRef.current.duration <= 0) {
+                          return;
+                        }
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+                        audioRef.current.currentTime = ratio * audioRef.current.duration;
+                        setAudioCurrentSec(audioRef.current.currentTime);
+                        setAudioProgress(ratio);
+                      }}
+                      className="flex items-end gap-[2.5px] h-6 cursor-pointer py-0.5"
+                      title="Click to seek"
+                    >
                       {WAVEFORM_BARS.map((h, i) => {
                         const barPct = (i + 1) / WAVEFORM_BARS.length;
-                        const activeBar = audioPlaying && audioProgress >= barPct - 0.04;
+                        const activeBar = audioProgress > 0 && audioProgress >= barPct - 0.04;
                         return (
                           <span
                             key={i}
