@@ -54,6 +54,23 @@ const patchGroupSchema = z.discriminatedUnion('action', [
     .strict(),
   z
     .object({
+      action: z.literal('set_role'),
+      userId: z.string().regex(/^[0-9a-f-]{36}$/i),
+      role: z.enum(['admin', 'member']),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('generate_invite'),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('revoke_invite'),
+    })
+    .strict(),
+  z
+    .object({
       action: z.literal('leave'),
     })
     .strict(),
@@ -265,12 +282,55 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       if (payload.userId === grp.owner_id) {
         return res.status(403).json({ error: 'Cannot remove the group owner' });
       }
+      if (membership.role !== 'owner') {
+        const { data: targetMem } = await sb
+          .from('group_members')
+          .select('role')
+          .eq('group_id', groupId)
+          .eq('user_id', payload.userId)
+          .maybeSingle();
+        if (targetMem?.role === 'admin') {
+          return res.status(403).json({ error: 'Only the group owner can remove an admin' });
+        }
+      }
       await sb
         .from('group_members')
         .delete()
         .eq('group_id', groupId)
         .eq('user_id', payload.userId);
       return res.status(200).json({ ok: true, removedUserId: payload.userId });
+    }
+
+    if (payload.action === 'set_role') {
+      if (membership.role !== 'owner') {
+        return res.status(403).json({ error: 'Only the group owner can manage admin roles' });
+      }
+      if (payload.userId === grp.owner_id) {
+        return res.status(400).json({ error: 'Cannot change the owner role' });
+      }
+      await sb
+        .from('group_members')
+        .update({ role: payload.role })
+        .eq('group_id', groupId)
+        .eq('user_id', payload.userId);
+      return res.status(200).json({ ok: true, userId: payload.userId, role: payload.role });
+    }
+
+    if (payload.action === 'generate_invite') {
+      const inviteToken = crypto.randomBytes(16).toString('hex');
+      const { error: invErr } = await sb
+        .from('groups')
+        .update({ invite_token: inviteToken })
+        .eq('id', groupId);
+      if (invErr) {
+        return res.status(503).json({ error: 'Invite links require running the latest schema migration.' });
+      }
+      return res.status(200).json({ ok: true, inviteToken });
+    }
+
+    if (payload.action === 'revoke_invite') {
+      await sb.from('groups').update({ invite_token: null }).eq('id', groupId);
+      return res.status(200).json({ ok: true, inviteToken: null });
     }
   }
 
@@ -374,10 +434,44 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     if (payload.userId === grp.owner_id) {
       return res.status(403).json({ error: 'Cannot remove the group owner' });
     }
+    if (membership.role !== 'owner') {
+      const targetMem = db.group_members.find(
+        (gm) => gm.group_id === groupId && gm.user_id === payload.userId
+      );
+      if (targetMem?.role === 'admin') {
+        return res.status(403).json({ error: 'Only the group owner can remove an admin' });
+      }
+    }
     db.group_members = db.group_members.filter(
       (gm) => !(gm.group_id === groupId && gm.user_id === payload.userId)
     );
     return res.status(200).json({ ok: true, removedUserId: payload.userId });
+  }
+
+  if (payload.action === 'set_role') {
+    if (membership.role !== 'owner') {
+      return res.status(403).json({ error: 'Only the group owner can manage admin roles' });
+    }
+    if (payload.userId === grp.owner_id) {
+      return res.status(400).json({ error: 'Cannot change the owner role' });
+    }
+    const targetMem = db.group_members.find(
+      (gm) => gm.group_id === groupId && gm.user_id === payload.userId
+    );
+    if (!targetMem) return res.status(404).json({ error: 'Member not found' });
+    targetMem.role = payload.role;
+    return res.status(200).json({ ok: true, userId: payload.userId, role: payload.role });
+  }
+
+  if (payload.action === 'generate_invite') {
+    const inviteToken = crypto.randomBytes(16).toString('hex');
+    grp.invite_token = inviteToken;
+    return res.status(200).json({ ok: true, inviteToken });
+  }
+
+  if (payload.action === 'revoke_invite') {
+    grp.invite_token = null;
+    return res.status(200).json({ ok: true, inviteToken: null });
   }
 
   return res.status(400).json({ error: 'Unsupported action' });

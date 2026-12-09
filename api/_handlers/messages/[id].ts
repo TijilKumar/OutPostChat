@@ -17,6 +17,10 @@ const patchMessageSchema = z.discriminatedUnion('action', [
     emoji: z.string().refine((v) => ALLOWED_REACTIONS.has(v), 'Unsupported reaction emoji'),
   }),
   z.object({
+    action: z.literal('vote'),
+    optionIndices: z.array(z.number().int().min(0).max(15)).max(16),
+  }),
+  z.object({
     action: z.literal('status'),
     status: z.enum(['delivered', 'read']),
   }),
@@ -80,12 +84,21 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           return res.status(200).json({ ok: true, editedAt: now });
         }
 
-        if (parsed.data.action === 'react') {
+        if (parsed.data.action === 'react' || parsed.data.action === 'vote') {
           const nextReactions = { ...(gMsg.reactions ?? {}) };
-          if (!parsed.data.emoji) {
-            delete nextReactions[auth.user.id];
+          if (parsed.data.action === 'react') {
+            if (!parsed.data.emoji) {
+              delete nextReactions[auth.user.id];
+            } else {
+              nextReactions[auth.user.id] = parsed.data.emoji;
+            }
           } else {
-            nextReactions[auth.user.id] = parsed.data.emoji;
+            const uniqueIdx = Array.from(new Set(parsed.data.optionIndices)).sort((a, b) => a - b);
+            if (uniqueIdx.length === 0) {
+              delete nextReactions[auth.user.id];
+            } else {
+              nextReactions[auth.user.id] = `poll:${uniqueIdx.join(',')}`;
+            }
           }
           await sb.from('group_messages').update({ reactions: nextReactions }).eq('id', messageId);
           return res.status(200).json({ ok: true, reactions: nextReactions });
@@ -166,12 +179,23 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         gMsg.edited_at = new Date().toISOString();
         return res.status(200).json({ ok: true, editedAt: gMsg.edited_at });
       }
-      if (parsed.data.action === 'react') {
-        if (!parsed.data.emoji) {
-          delete gMsg.reactions[auth.user.id];
+      if (parsed.data.action === 'react' || parsed.data.action === 'vote') {
+        const nextReactions = { ...(gMsg.reactions ?? {}) };
+        if (parsed.data.action === 'react') {
+          if (!parsed.data.emoji) {
+            delete nextReactions[auth.user.id];
+          } else {
+            nextReactions[auth.user.id] = parsed.data.emoji;
+          }
         } else {
-          gMsg.reactions[auth.user.id] = parsed.data.emoji;
+          const uniqueIdx = Array.from(new Set(parsed.data.optionIndices)).sort((a, b) => a - b);
+          if (uniqueIdx.length === 0) {
+            delete nextReactions[auth.user.id];
+          } else {
+            nextReactions[auth.user.id] = `poll:${uniqueIdx.join(',')}`;
+          }
         }
+        gMsg.reactions = nextReactions;
         return res.status(200).json({ ok: true, reactions: { ...gMsg.reactions } });
       }
       if (parsed.data.action === 'status') {

@@ -1,9 +1,11 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { APP_CLIENT_HEADER_VALUE, hashPasswordArgon2id, verifyPasswordArgon2id } from '../_lib/security.js';
-import { MAX_RETENTION_MS, purgeExpiredData } from '../_lib/retention.js';
+import { INACTIVE_ACCOUNT_MS, MAX_RETENTION_MS, purgeExpiredData } from '../_lib/retention.js';
 import { getSandboxDb } from '../_lib/supabase.js';
 import apiRouter from '../index.js';
+import groupsJoinHandler from '../_handlers/groups/join.js';
+import usersBlockHandler from '../_handlers/users/block.js';
 import adminTelemetryHandler from '../_handlers/admin/telemetry.js';
 import adminActionHandler from '../_handlers/admin/action.js';
 import botAnnouncementsHandler from '../_handlers/bot/announcements.js';
@@ -1445,5 +1447,223 @@ describe('API Hardening, Zero-IDOR, Immutable Username & Blaze 404 Guard', () =>
     });
     await apiRouter(legitAppFetch.req, legitAppFetch.res);
     expect(legitAppFetch.getResult().statusCode).toBe(200);
+  });
+
+  it('supports revocable group invite links, admin role promotion/demotion, encrypted poll voting, user blocking, and 4-week inactivity account purge', async () => {
+    const mkUser = async (username: string, ip: string, devId: string) => {
+      const r = createMockReqRes({
+        method: 'POST',
+        headers: { 'x-forwarded-for': ip, 'x-outpost-device-id': devId },
+        body: {
+          username,
+          displayName: username,
+          ...SAMPLE_SRP,
+          identityPublicKey: 'b'.repeat(44),
+          signingPublicKey: 'c'.repeat(44),
+          encryptedPrivateKeys: '{"v":1,"alg":"argon2id-aes256gcm"}',
+          keySalt: 'd'.repeat(24),
+        },
+      });
+      await signupHandler(r.req, r.res);
+      expect(r.getResult().statusCode).toBe(201);
+      return {
+        cookies: extractCookies(r.getResult().outHeaders),
+        userId: (r.getResult().jsonBody as { user: { id: string } }).user.id,
+      };
+    };
+
+    const owner = await mkUser('f_owner', '10.88.1.1', 'feat-dev-1111111111');
+    const member = await mkUser('f_member', '10.88.1.2', 'feat-dev-2222222222');
+    const outsider = await mkUser('f_outsider', '10.88.1.3', 'feat-dev-3333333333');
+
+    // 1. Group invite links + Admin role promotion
+    const createGrp = createMockReqRes({
+      method: 'POST',
+      cookies: owner.cookies,
+      headers: { 'x-outpost-csrf': owner.cookies.outpost_csrf },
+      body: {
+        name: 'Squad HQ',
+        username: 'squad_hq_1',
+        bio: 'Test invite',
+        members: [{ userId: owner.userId, encryptedGroupKey: 'v1gk:owner_wrapped_key' }],
+      },
+    });
+    await groupsHandler(createGrp.req, createGrp.res);
+    const groupId = (createGrp.getResult().jsonBody as { conversation: { id: string } }).conversation.id;
+
+    const genInv = createMockReqRes({
+      method: 'PATCH',
+      cookies: owner.cookies,
+      headers: { 'x-outpost-csrf': owner.cookies.outpost_csrf },
+      query: { id: groupId },
+      body: { action: 'generate_invite' },
+    });
+    await groupByIdHandler(genInv.req, genInv.res);
+    expect(genInv.getResult().statusCode).toBe(200);
+    const inviteToken = (genInv.getResult().jsonBody as { inviteToken: string }).inviteToken;
+    expect(inviteToken).toBeTruthy();
+
+    const previewInv = createMockReqRes({
+      method: 'GET',
+      cookies: member.cookies,
+      query: { token: inviteToken },
+    });
+    await groupsJoinHandler(previewInv.req, previewInv.res);
+    expect(previewInv.getResult().statusCode).toBe(200);
+    expect((previewInv.getResult().jsonBody as { group: { username: string } }).group.username).toBe(
+      'squad_hq_1'
+    );
+
+    const joinReq = createMockReqRes({
+      method: 'POST',
+      cookies: member.cookies,
+      headers: { 'x-outpost-csrf': member.cookies.outpost_csrf },
+      body: { token: inviteToken, encryptedGroupKey: 'v1gk:member_self_wrapped_key' },
+    });
+    await groupsJoinHandler(joinReq.req, joinReq.res);
+    expect(joinReq.getResult().statusCode).toBe(200);
+
+    // Owner promotes member to admin -> promoted admin can now update group info
+    const promoteReq = createMockReqRes({
+      method: 'PATCH',
+      cookies: owner.cookies,
+      headers: { 'x-outpost-csrf': owner.cookies.outpost_csrf },
+      query: { id: groupId },
+      body: { action: 'set_role', userId: member.userId, role: 'admin' },
+    });
+    await groupByIdHandler(promoteReq.req, promoteReq.res);
+    expect(promoteReq.getResult().statusCode).toBe(200);
+
+    const adminEdit = createMockReqRes({
+      method: 'PATCH',
+      cookies: member.cookies,
+      headers: { 'x-outpost-csrf': member.cookies.outpost_csrf },
+      query: { id: groupId },
+      body: { action: 'update_info', bio: 'Updated by promoted admin' },
+    });
+    await groupByIdHandler(adminEdit.req, adminEdit.res);
+    expect(adminEdit.getResult().statusCode).toBe(200);
+
+    // Non-owner cannot promote/demote -> 403
+    const demoteAttempt = createMockReqRes({
+      method: 'PATCH',
+      cookies: member.cookies,
+      headers: { 'x-outpost-csrf': member.cookies.outpost_csrf },
+      query: { id: groupId },
+      body: { action: 'set_role', userId: member.userId, role: 'member' },
+    });
+    await groupByIdHandler(demoteAttempt.req, demoteAttempt.res);
+    expect(demoteAttempt.getResult().statusCode).toBe(403);
+
+    // Revoke invite link -> subsequent lookup returns 404
+    const revokeReq = createMockReqRes({
+      method: 'PATCH',
+      cookies: owner.cookies,
+      headers: { 'x-outpost-csrf': owner.cookies.outpost_csrf },
+      query: { id: groupId },
+      body: { action: 'revoke_invite' },
+    });
+    await groupByIdHandler(revokeReq.req, revokeReq.res);
+    expect(revokeReq.getResult().statusCode).toBe(200);
+
+    const deadInv = createMockReqRes({
+      method: 'GET',
+      cookies: outsider.cookies,
+      query: { token: inviteToken },
+    });
+    await groupsJoinHandler(deadInv.req, deadInv.res);
+    expect(deadInv.getResult().statusCode).toBe(404);
+
+    // 2. Encrypted Group Poll vote
+    const pollPost = createMockReqRes({
+      method: 'POST',
+      cookies: owner.cookies,
+      headers: { 'x-outpost-csrf': owner.cookies.outpost_csrf },
+      body: {
+        conversationId: groupId,
+        clientMsgId: 'poll-msg-1',
+        ciphertext: 'cipher_poll_payload',
+        iv: 'iv12345678901234',
+        aad: `${groupId}:${owner.userId}:poll-msg-1`,
+        signature: 's'.repeat(64),
+      },
+    });
+    await messagesHandler(pollPost.req, pollPost.res);
+    const pollMsgId = (pollPost.getResult().jsonBody as { message: { id: string } }).message.id;
+
+    const voteReq = createMockReqRes({
+      method: 'PATCH',
+      cookies: member.cookies,
+      headers: { 'x-outpost-csrf': member.cookies.outpost_csrf },
+      query: { id: pollMsgId },
+      body: { action: 'vote', optionIndices: [2, 0] },
+    });
+    await messageByIdHandler(voteReq.req, voteReq.res);
+    expect(voteReq.getResult().statusCode).toBe(200);
+    expect(
+      (voteReq.getResult().jsonBody as { reactions: Record<string, string> }).reactions[
+        member.userId
+      ]
+    ).toBe('poll:0,2');
+
+    // 3. Block User enforcement (blocks DMs, new chats, and calls; unblock restores)
+    const dmConv = createMockReqRes({
+      method: 'POST',
+      cookies: owner.cookies,
+      headers: { 'x-outpost-csrf': owner.cookies.outpost_csrf },
+      body: { peerUsername: 'f_outsider' },
+    });
+    await conversationsHandler(dmConv.req, dmConv.res);
+    const dmConvId = (dmConv.getResult().jsonBody as { conversation: { id: string } }).conversation.id;
+
+    const blockReq = createMockReqRes({
+      method: 'POST',
+      cookies: owner.cookies,
+      headers: { 'x-outpost-csrf': owner.cookies.outpost_csrf },
+      body: { userId: outsider.userId, action: 'block' },
+    });
+    await usersBlockHandler(blockReq.req, blockReq.res);
+    expect(blockReq.getResult().statusCode).toBe(200);
+
+    const blockedMsg = createMockReqRes({
+      method: 'POST',
+      cookies: outsider.cookies,
+      headers: { 'x-outpost-csrf': outsider.cookies.outpost_csrf },
+      body: {
+        conversationId: dmConvId,
+        clientMsgId: 'blk-msg-1',
+        ciphertext: 'cipher1234',
+        iv: 'iv12345678901234',
+        aad: `${dmConvId}:${outsider.userId}:blk-msg-1`,
+        signature: 's'.repeat(64),
+      },
+    });
+    await messagesHandler(blockedMsg.req, blockedMsg.res);
+    expect(blockedMsg.getResult().statusCode).toBe(403);
+
+    const blockedCall = createMockReqRes({
+      method: 'POST',
+      cookies: outsider.cookies,
+      headers: { 'x-outpost-csrf': outsider.cookies.outpost_csrf },
+      body: {
+        targetUserId: owner.userId,
+        conversationId: dmConvId,
+        signal: { type: 'call:invite', callId: 'c-blk', conversationId: dmConvId },
+      },
+    });
+    await callSignalHandler(blockedCall.req, blockedCall.res);
+    expect(blockedCall.getResult().statusCode).toBe(403);
+
+    // 4. 4-week (28 days) inactivity permanently deletes stale account while preserving active accounts
+    const db = getSandboxDb();
+    const staleIso = new Date(Date.now() - INACTIVE_ACCOUNT_MS - 60_000).toISOString();
+    const outRow = db.users.find((u) => u.id === outsider.userId)!;
+    outRow.last_seen_at = staleIso;
+    outRow.created_at = staleIso;
+
+    const sweep = await purgeExpiredData(true);
+    expect(sweep.purgedInactiveUsers).toBe(1);
+    expect(db.users.some((u) => u.id === outsider.userId)).toBe(false);
+    expect(db.users.some((u) => u.id === owner.userId)).toBe(true);
   });
 });

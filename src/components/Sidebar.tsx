@@ -42,7 +42,7 @@ import { useAppStore } from '../store/useAppStore';
 import type { ConversationSummary, PublicUser } from '../types';
 import { AppDownloadLinks } from './AppDownloadLinks';
 import { Avatar } from './Avatar';
-import { CreateGroupModal } from './GroupModal';
+import { CreateGroupModal, JoinGroupModal } from './GroupModal';
 import { isVerifiedAccount, VerifiedBadge } from './VerifiedBadge';
 
 interface SidebarProps {
@@ -69,6 +69,7 @@ function previewMeta(conv: ConversationSummary): {
   if (p.kind === 'video') return { tag: 'Video', text: p.text ?? '', icon: 'video' };
   if (p.kind === 'voice') return { tag: 'Voice message', text: '', icon: 'voice' };
   if (p.kind === 'file') return { tag: p.media?.fileName ?? 'Document', text: '', icon: 'file' };
+  if (p.kind === 'poll') return { tag: 'Poll', text: p.poll?.question ?? '' };
   return { text: p.text ?? '' };
 }
 
@@ -134,6 +135,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }>
   >([]);
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
+  const [joinLinkTarget, setJoinLinkTarget] = useState<{ token: string; rawKey: string | null } | null>(null);
   const [searching, setSearching] = useState(false);
   const [folderTab, setFolderTab] = useState<'all' | 'unread' | 'pinned'>('all');
   const [pushDismissed, setPushDismissed] = useState(false);
@@ -572,6 +574,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
               ))}
             </div>
           )}
+
+          {(() => {
+            const m = /\/join\/([a-f0-9]{16,64})(?:#gk=([^\s&]+))?/i.exec(searchQuery.trim());
+            if (!m) return null;
+            const parsedToken = m[1];
+            const parsedKey = m[2] ? decodeURIComponent(m[2]) : null;
+            return (
+              <button
+                type="button"
+                onClick={() => setJoinLinkTarget({ token: parsedToken, rawKey: parsedKey })}
+                className="w-full flex items-center gap-3 px-3.5 py-2.5 bg-[var(--tg-accent)]/12 hover:bg-[var(--tg-accent)]/20 text-[var(--tg-accent)] font-semibold text-sm border-b border-[var(--tg-border)] transition cursor-pointer"
+              >
+                <span className="w-9 h-9 rounded-full bg-[var(--tg-accent)] text-white flex items-center justify-center shrink-0">
+                  <Users className="w-4 h-4" />
+                </span>
+                <span>Join Group via Invite Link</span>
+              </button>
+            );
+          })()}
 
           <button
             type="button"
@@ -1381,6 +1402,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
             setActiveView('chat');
             onSelectConversation(conv.id);
           }}
+        />
+      )}
+
+      {joinLinkTarget && (
+        <JoinGroupModal
+          token={joinLinkTarget.token}
+          rawKey={joinLinkTarget.rawKey}
+          onJoined={(conv) => {
+            setJoinLinkTarget(null);
+            setSearchQuery('');
+            setSearchResults([]);
+            setGroupSearchResults([]);
+            setMobileSearchOpen(false);
+            setDesktopSearchFocused(false);
+            setActiveView('chat');
+            onSelectConversation(conv.id);
+          }}
+          onClose={() => setJoinLinkTarget(null)}
         />
       )}
     </aside>

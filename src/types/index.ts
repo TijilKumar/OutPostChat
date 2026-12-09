@@ -35,7 +35,8 @@ export type MessageKind =
   | 'image'
   | 'video'
   | 'voice'
-  | 'file';
+  | 'file'
+  | 'poll';
 
 export interface EncryptedMediaMeta {
   storagePath: string;
@@ -50,9 +51,17 @@ export interface EncryptedMediaMeta {
   height?: number;
 }
 
+export interface EncryptedPollData {
+  question: string;
+  options: string[];
+  anonymous: boolean;
+  allowsMultiple: boolean;
+}
+
 export interface DecryptedMessagePayload {
   kind: MessageKind;
   text?: string;
+  poll?: EncryptedPollData;
   replyToId?: string;
   replyPreview?: {
     senderUsername: string;
@@ -107,10 +116,13 @@ export interface ConversationSummary {
   isBot?: boolean;
   isGroup?: boolean;
   groupRole?: 'owner' | 'admin' | 'member';
+  inviteToken?: string | null;
   encryptedGroupKey?: string;
   keySenderId?: string;
   members?: GroupMemberSummary[];
   memberCount?: number;
+  isBlockedByMe?: boolean;
+  hasBlockedMe?: boolean;
   disappearingSeconds: number;
   lastMessageAt: string;
   lastMessage?: ChatMessage | null;

@@ -3,6 +3,8 @@ import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowLeft,
   BadgeCheck,
+  Ban,
+  BarChart2,
   ChevronDown,
   Clock,
   Download,
@@ -17,19 +19,20 @@ import {
   Paperclip,
   Phone,
   Pin,
+  Plus,
   Search,
   Send,
   ShieldAlert,
   ShieldCheck,
   Smile,
   Square,
+  Trash2,
   Users,
   X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import {
   encryptMediaBytes,
-  stripImageMetadata,
 } from '../lib/crypto';
 import { isPeerKeyVerifiedLocally } from '../lib/keyPinning';
 import { encryptForConversation } from '../lib/messageCrypto';
@@ -46,6 +49,7 @@ import type {
 import { AppDownloadLinks } from './AppDownloadLinks';
 import { Avatar } from './Avatar';
 import { EditGroupModal } from './GroupModal';
+import { MediaEditorModal } from './MediaEditorModal';
 import { MessageBubble } from './MessageBubble';
 import { SafetyNumberModal } from './Modals';
 import { PeerInfoBody, PeerProfileModal } from './PeerProfileModal';
@@ -118,7 +122,15 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const [viewOnce, setViewOnce] = useState(false);
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
   const [editingMsg, setEditingMsg] = useState<ChatMessage | null>(null);
-  const [forwardMsg, setForwardMsg] = useState<ChatMessage | null>(null);
+  const [forwardMsgs, setForwardMsgs] = useState<ChatMessage[] | null>(null);
+  const [selectedMsgIds, setSelectedMsgIds] = useState<string[]>([]);
+  const [pendingEditorFile, setPendingEditorFile] = useState<File | null>(null);
+  const [dragOver, setDragOver] = useState(false);
+  const [pollModalOpen, setPollModalOpen] = useState(false);
+  const [pollQuestion, setPollQuestion] = useState('');
+  const [pollOptions, setPollOptions] = useState<string[]>(['', '']);
+  const [pollAnonymous, setPollAnonymous] = useState(true);
+  const [pollMultiple, setPollMultiple] = useState(false);
   const [drawerTab, setDrawerTab] = useState<'emoji' | 'stickers' | 'gifs' | null>(null);
   const [tenorQuery, setTenorQuery] = useState('');
   const [tenorItems, setTenorItems] = useState<TenorItem[]>([]);
@@ -156,6 +168,12 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const edgeSwipeRef = useRef<{ x: number; y: number } | null>(null);
   const showScrollDownRef = useRef(false);
   const scrollRafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setSelectedMsgIds([]);
+    setReplyTo(null);
+    setEditingMsg(null);
+  }, [convId]);
 
   const pinnedMessage = pinnedMsgId
     ? rawMessages.find((m) => m.id === pinnedMsgId) ?? null
@@ -491,7 +509,13 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     kind: MessageKind,
     fileName: string,
     mimeType: string,
-    extra?: { durationSec?: number; width?: number; height?: number }
+    extra?: {
+      durationSec?: number;
+      width?: number;
+      height?: number;
+      caption?: string;
+      viewOnce?: boolean;
+    }
   ) => {
     if (!conversation) return;
     setUploading(true);
@@ -524,8 +548,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         if (!putRes.ok) throw new Error('Encrypted blob upload failed');
       }
 
+      const { caption, viewOnce: overrideViewOnce, ...mediaDims } = extra ?? {};
       await sendEncryptedPayload({
         kind,
+        text: caption || undefined,
+        viewOnce: overrideViewOnce || undefined,
         sentAt: Date.now(),
         media: {
           storagePath,
@@ -535,7 +562,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           mimeType,
           sizeBytes: enc.encryptedBytes.byteLength,
           sha256: enc.sha256,
-          ...extra,
+          ...mediaDims,
         },
       });
     } catch (err) {
@@ -545,23 +572,37 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     }
   };
 
+  const handlePickedFile = async (file: File) => {
+    if (file.type.startsWith('image/')) {
+      setPendingEditorFile(file);
+    } else if (file.type.startsWith('video/')) {
+      await uploadAndSendFile(file, 'video', file.name, file.type);
+    } else {
+      await uploadAndSendFile(file, 'file', file.name, file.type || 'application/octet-stream');
+    }
+  };
+
   const handlePhotoVideoPick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     setAttachOpen(false);
     if (!file) return;
+    await handlePickedFile(file);
+  };
 
-    if (file.type.startsWith('image/')) {
-      const clean = await stripImageMetadata(file);
-      pushToast('EXIF metadata stripped & encrypting with AES-256-GCM...', 'info');
-      await uploadAndSendFile(clean.blob, 'image', `${file.name.replace(/\.[^.]+$/, '')}.webp`, 'image/webp', {
-        width: clean.width,
-        height: clean.height,
-      });
-    } else if (file.type.startsWith('video/')) {
-      await uploadAndSendFile(file, 'video', file.name, file.type);
-    } else {
-      await uploadAndSendFile(file, 'file', file.name, file.type || 'application/octet-stream');
+  const handlePasteMedia = (e: React.ClipboardEvent) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item.kind === 'file' && item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) {
+          e.preventDefault();
+          setPendingEditorFile(file);
+          return;
+        }
+      }
     }
   };
 
@@ -682,6 +723,81 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     }
   };
 
+  const handleVotePoll = async (msg: ChatMessage, optionIndices: number[]) => {
+    if (!conversation) return;
+    try {
+      const res = await apiFetch<{ reactions: Record<string, string> }>(
+        `/api/messages/${msg.id}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ action: 'vote', optionIndices }),
+        }
+      );
+      appendOrUpdateMessage(conversation.id, { ...msg, reactions: res.reactions });
+      broadcastToConv(conversation.id, {
+        event: 'msg:react',
+        messageId: msg.id,
+        reactions: res.reactions,
+      } as never);
+    } catch {
+      pushToast('Could not submit vote', 'danger');
+    }
+  };
+
+  const handleBulkDelete = async (mode: 'me' | 'everyone') => {
+    if (!conversation || selectedMsgIds.length === 0) return;
+    const targets = rawMessages.filter((m) => selectedMsgIds.includes(m.id));
+    setSelectedMsgIds([]);
+    for (const m of targets) {
+      await handleDelete(m, mode);
+    }
+    pushToast(`Deleted ${targets.length} messages`, 'info');
+  };
+
+  const handleToggleBlockPeer = async () => {
+    if (!conversation || conversation.isBot || conversation.isGroup) return;
+    setOptionsOpen(false);
+    const nextAction = conversation.isBlockedByMe ? 'unblock' : 'block';
+    try {
+      await apiFetch('/api/users/block', {
+        method: 'POST',
+        body: JSON.stringify({ userId: conversation.peer.id, action: nextAction }),
+      });
+      upsertConversation({ ...conversation, isBlockedByMe: nextAction === 'block' });
+      pushToast(
+        nextAction === 'block'
+          ? `Blocked @${conversation.peer.username}`
+          : `Unblocked @${conversation.peer.username}`,
+        nextAction === 'block' ? 'warning' : 'success'
+      );
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Block update failed', 'danger');
+    }
+  };
+
+  const handleCreatePoll = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const q = pollQuestion.trim();
+    const opts = pollOptions.map((o) => o.trim()).filter(Boolean);
+    if (!q || opts.length < 2) {
+      pushToast('Enter a poll question and at least 2 options', 'warning');
+      return;
+    }
+    setPollModalOpen(false);
+    setPollQuestion('');
+    setPollOptions(['', '']);
+    await sendEncryptedPayload({
+      kind: 'poll',
+      sentAt: Date.now(),
+      poll: {
+        question: q,
+        options: opts.slice(0, 8),
+        anonymous: pollAnonymous,
+        allowsMultiple: pollMultiple,
+      },
+    });
+  };
+
   const handlePin = (msg: ChatMessage) => {
     if (!conversation) return;
     const nextId = pinnedMsgId === msg.id ? null : msg.id;
@@ -700,22 +816,32 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   };
 
   const handleForwardTo = async (targetConv: ConversationSummary) => {
-    if (!forwardMsg?.decrypted || !conversation) return;
-    const orig = forwardMsg.decrypted;
-    const forwardedPayload: DecryptedMessagePayload = {
-      ...orig,
-      replyToId: undefined,
-      replyPreview: undefined,
-      forwardedFrom:
-        forwardMsg.senderId === user?.id
-          ? `@${user?.username}`
-          : `@${conversation.peer.username}`,
-      sentAt: Date.now(),
-    };
-    setForwardMsg(null);
+    if (!forwardMsgs || forwardMsgs.length === 0 || !conversation) return;
+    const batch = [...forwardMsgs].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    setForwardMsgs(null);
+    setSelectedMsgIds([]);
     try {
-      await sendToTargetConv(targetConv, forwardedPayload);
-      pushToast(`Forwarded to @${targetConv.peer.username}`, 'success');
+      for (const item of batch) {
+        if (!item.decrypted) continue;
+        const orig = item.decrypted;
+        const forwardedPayload: DecryptedMessagePayload = {
+          ...orig,
+          replyToId: undefined,
+          replyPreview: undefined,
+          forwardedFrom:
+            item.senderId === user?.id
+              ? `@${user?.username}`
+              : `@${conversation.peer.username}`,
+          sentAt: Date.now(),
+        };
+        await sendToTargetConv(targetConv, forwardedPayload);
+      }
+      pushToast(
+        batch.length > 1
+          ? `Forwarded ${batch.length} messages to @${targetConv.peer.username}`
+          : `Forwarded to @${targetConv.peer.username}`,
+        'success'
+      );
     } catch {
       pushToast('Could not forward message', 'danger');
     }
@@ -1046,8 +1172,40 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             onBackMobile();
           }
         }}
+        onDragOver={(e) => {
+          if (conversation.isBot || conversation.isBlockedByMe || conversation.hasBlockedMe) return;
+          if (e.dataTransfer?.types?.includes('Files')) {
+            e.preventDefault();
+            setDragOver(true);
+          }
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+            setDragOver(false);
+          }
+        }}
+        onDrop={(e) => {
+          setDragOver(false);
+          if (conversation.isBot || conversation.isBlockedByMe || conversation.hasBlockedMe) return;
+          const file = e.dataTransfer?.files?.[0];
+          if (file) {
+            e.preventDefault();
+            void handlePickedFile(file);
+          }
+        }}
         className={`relative flex-1 min-w-0 h-full flex flex-col overflow-hidden no-select-chat ${wallpaperClass}`}
       >
+        {dragOver && (
+          <div className="absolute inset-0 z-40 bg-black/65 backdrop-blur-md flex items-center justify-center p-6 pointer-events-none">
+            <div className="px-8 py-6 rounded-3xl border-2 border-dashed border-[var(--tg-accent)] bg-[var(--tg-sidebar)]/90 text-center shadow-2xl">
+              <ImageIcon className="w-10 h-10 text-[var(--tg-accent)] mx-auto mb-2" />
+              <div className="text-sm font-bold">Drop photo or file to encrypt &amp; send</div>
+              <div className="text-xs text-[var(--tg-muted)] mt-1">
+                Photos open with Privacy Blur &amp; EXIF stripping
+              </div>
+            </div>
+          </div>
+        )}
         {privacy.showWatermark && user && (
           <div
             aria-hidden="true"
@@ -1065,8 +1223,55 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         )}
 
         {/* =================================================================== */}
-        {/* CHAT TOP BAR: Frosted Glass Unified Header (Crisp & Seamless)       */}
+        {/* CHAT TOP BAR: Selection Bulk Bar OR Frosted Glass Unified Header    */}
         {/* =================================================================== */}
+        {selectedMsgIds.length > 0 ? (
+          <header className="relative z-20 min-h-[56px] px-3 md:px-4 py-1.5 tg-glass text-[var(--tg-text)] border-b border-[var(--tg-border)] flex items-center justify-between gap-2 shrink-0 pt-safe">
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setSelectedMsgIds([])}
+                className="p-2 rounded-full hover:bg-[var(--tg-surface)] cursor-pointer"
+                aria-label="Cancel selection"
+              >
+                <X className="w-5 h-5" />
+              </button>
+              <span className="text-sm font-bold tabular-nums">
+                {selectedMsgIds.length} selected
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const chosen = rawMessages.filter((m) => selectedMsgIds.includes(m.id));
+                  if (chosen.length > 0) setForwardMsgs(chosen);
+                }}
+                className="px-3 py-1.5 rounded-xl bg-[var(--tg-accent)]/15 hover:bg-[var(--tg-accent)]/25 text-[var(--tg-accent)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Forward className="w-3.5 h-3.5" /> Forward
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleBulkDelete('me')}
+                className="px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-500 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" /> Delete
+              </button>
+              {rawMessages
+                .filter((m) => selectedMsgIds.includes(m.id))
+                .every((m) => m.senderId === user?.id) && (
+                <button
+                  type="button"
+                  onClick={() => void handleBulkDelete('everyone')}
+                  className="px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> For All
+                </button>
+              )}
+            </div>
+          </header>
+        ) : (
         <header className="relative z-20 min-h-[56px] px-2.5 md:px-4 py-1.5 tg-glass text-[var(--tg-text)] border-b border-[var(--tg-border)] flex items-center justify-between gap-2 shrink-0 pt-safe">
           <div className="flex items-center gap-2 min-w-0">
             <button
@@ -1261,10 +1466,23 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                     Verify Safety Number
                   </button>
                 )}
+                {!conversation.isGroup && !conversation.isBot && (
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleBlockPeer()}
+                    className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs hover:bg-rose-500/10 cursor-pointer ${
+                      conversation.isBlockedByMe ? 'text-emerald-500' : 'text-rose-500'
+                    }`}
+                  >
+                    <Ban className="w-3.5 h-3.5" />
+                    {conversation.isBlockedByMe ? 'Unblock User' : 'Block User'}
+                  </button>
+                )}
               </div>
             )}
           </div>
         </header>
+        )}
 
         {/* Public Key Change Security Warning */}
         {!conversation.isBot && !conversation.isGroup && peerKeyChange && (
@@ -1451,12 +1669,21 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                     isHighlighted={highlightedId === msg.id}
                     peerDisplayName={conversation.peer.displayName}
                     senderName={groupSenderName}
+                    selectionMode={selectedMsgIds.length > 0}
+                    isSelected={selectedMsgIds.includes(msg.id)}
+                    onStartSelect={(m) => setSelectedMsgIds([m.id])}
+                    onToggleSelect={(m) =>
+                      setSelectedMsgIds((prev) =>
+                        prev.includes(m.id) ? prev.filter((id) => id !== m.id) : [...prev, m.id]
+                      )
+                    }
+                    onVotePoll={(m, idxs) => void handleVotePoll(m, idxs)}
                     onReply={(m) => {
                       setEditingMsg(null);
                       setReplyTo(m);
                       window.setTimeout(() => composerInputRef.current?.focus(), 30);
                     }}
-                    onForward={(m) => setForwardMsg(m)}
+                    onForward={(m) => setForwardMsgs([m])}
                     onPin={handlePin}
                     onEdit={(m) => {
                       setReplyTo(null);
@@ -1566,6 +1793,23 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               <BadgeCheck className="w-4 h-4 text-[#4EA4F6]" />
               Official OutPostChat Announcements • Read-only
             </div>
+          ) : conversation.isBlockedByMe ? (
+            <div className="max-w-md mx-auto py-2 md:py-2.5 md:px-5 md:rounded-full md:bg-[var(--tg-sidebar)] md:border md:border-rose-500/30 md:shadow-lg text-center text-xs font-medium flex items-center justify-center gap-2">
+              <Ban className="w-4 h-4 text-rose-400" />
+              <span className="text-[var(--tg-muted)]">You blocked @{conversation.peer.username}</span>
+              <button
+                type="button"
+                onClick={() => void handleToggleBlockPeer()}
+                className="text-[var(--tg-accent)] font-semibold hover:underline cursor-pointer"
+              >
+                Unblock
+              </button>
+            </div>
+          ) : conversation.hasBlockedMe ? (
+            <div className="max-w-md mx-auto py-2 md:py-2.5 md:px-5 md:rounded-full md:bg-[var(--tg-sidebar)] md:border md:border-[var(--tg-border)] md:shadow-lg text-center text-xs font-medium text-[var(--tg-muted)] flex items-center justify-center gap-1.5">
+              <Ban className="w-4 h-4 text-rose-400" />
+              You cannot send messages to this user
+            </div>
           ) : (
             <div className="max-w-[720px] mx-auto flex items-end gap-2 relative">
               <input
@@ -1656,8 +1900,22 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                           <span className="w-12 h-12 rounded-full bg-emerald-500 text-white flex items-center justify-center shadow-md group-active:scale-95 transition">
                             <Phone className="w-5 h-5" />
                           </span>
-                          <span className="text-[11px] font-medium">Call</span>
+                          <span className="text-[11px] font-medium">
+                            {conversation.isGroup ? 'Voice' : 'Call'}
+                          </span>
                         </button>
+                        {conversation.isGroup && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAttachOpen(false);
+                              setPollModalOpen(true);
+                            }}
+                            className="col-span-4 mt-1 py-2.5 rounded-2xl bg-[var(--tg-surface)] hover:bg-[var(--tg-surface-hover)] flex items-center justify-center gap-2 text-xs font-semibold text-[var(--tg-accent)] cursor-pointer transition"
+                          >
+                            <BarChart2 className="w-4 h-4" /> Create Encrypted Poll
+                          </button>
+                        )}
                       </div>
                     </motion.div>
                   </>
@@ -1732,6 +1990,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       ref={composerInputRef}
                       type="text"
                       value={text}
+                      onPaste={handlePasteMedia}
                       onChange={(e) => handleTypingChange(e.target.value)}
                       placeholder={
                         uploading
@@ -1862,7 +2121,128 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         />
       )}
 
-      {forwardMsg && (
+      {pendingEditorFile && (
+        <MediaEditorModal
+          file={pendingEditorFile}
+          initialViewOnce={viewOnce}
+          onClose={() => setPendingEditorFile(null)}
+          onSend={async ({ blob, width, height, caption, viewOnce: vo }) => {
+            await uploadAndSendFile(
+              blob,
+              'image',
+              `${pendingEditorFile.name.replace(/\.[^.]+$/, '') || 'image'}.webp`,
+              'image/webp',
+              { width, height, caption, viewOnce: vo }
+            );
+          }}
+        />
+      )}
+
+      {pollModalOpen && conversation.isGroup && (
+        <div
+          onClick={() => setPollModalOpen(false)}
+          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <motion.div
+            onClick={(e) => e.stopPropagation()}
+            initial={{ opacity: 0, scale: 0.95 }}
+            animate={{ opacity: 1, scale: 1 }}
+            className="w-full max-w-md rounded-3xl bg-[var(--tg-sidebar)] border border-[var(--tg-border)] shadow-2xl p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold flex items-center gap-2">
+                <BarChart2 className="w-4 h-4 text-[var(--tg-accent)]" /> Create Encrypted Poll
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPollModalOpen(false)}
+                className="p-1 rounded-lg hover:bg-[var(--tg-surface)] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleCreatePoll} className="space-y-3">
+              <div>
+                <label className="text-xs font-medium text-[var(--tg-muted)]">Question</label>
+                <input
+                  type="text"
+                  value={pollQuestion}
+                  onChange={(e) => setPollQuestion(e.target.value)}
+                  placeholder="Ask the group..."
+                  maxLength={140}
+                  required
+                  className="mt-1 w-full px-3.5 py-2.5 rounded-xl bg-[var(--tg-surface)] border border-[var(--tg-border)] text-sm focus:outline-none focus:border-[var(--tg-accent)]"
+                />
+              </div>
+              <div className="space-y-2">
+                <label className="text-xs font-medium text-[var(--tg-muted)]">Options</label>
+                {pollOptions.map((opt, idx) => (
+                  <div key={idx} className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={opt}
+                      onChange={(e) =>
+                        setPollOptions((prev) =>
+                          prev.map((v, i) => (i === idx ? e.target.value : v))
+                        )
+                      }
+                      placeholder={`Option ${idx + 1}`}
+                      maxLength={80}
+                      className="flex-1 px-3 py-2 rounded-xl bg-[var(--tg-surface)] border border-[var(--tg-border)] text-xs focus:outline-none focus:border-[var(--tg-accent)]"
+                    />
+                    {pollOptions.length > 2 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPollOptions((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        className="p-2 rounded-xl text-rose-400 hover:bg-rose-500/15 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+                {pollOptions.length < 8 && (
+                  <button
+                    type="button"
+                    onClick={() => setPollOptions((prev) => [...prev, ''])}
+                    className="text-xs font-semibold text-[var(--tg-accent)] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Add Option
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center justify-between pt-1 text-xs">
+                <span>Anonymous Voting</span>
+                <input
+                  type="checkbox"
+                  checked={pollAnonymous}
+                  onChange={(e) => setPollAnonymous(e.target.checked)}
+                  className="accent-[var(--tg-accent)] cursor-pointer"
+                />
+              </div>
+              <div className="flex items-center justify-between text-xs">
+                <span>Multiple Answers</span>
+                <input
+                  type="checkbox"
+                  checked={pollMultiple}
+                  onChange={(e) => setPollMultiple(e.target.checked)}
+                  className="accent-[var(--tg-accent)] cursor-pointer"
+                />
+              </div>
+              <button
+                type="submit"
+                className="w-full py-2.5 rounded-xl bg-[var(--tg-accent)] hover:bg-[var(--tg-accent-hover)] text-white text-xs font-semibold cursor-pointer transition"
+              >
+                Send Poll
+              </button>
+            </form>
+          </motion.div>
+        </div>
+      )}
+
+      {forwardMsgs && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
           <motion.div
             initial={{ opacity: 0, scale: 0.95 }}
@@ -1871,11 +2251,12 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           >
             <div className="flex items-center justify-between mb-3">
               <h3 className="text-sm font-bold flex items-center gap-2">
-                <Forward className="w-4 h-4 text-[var(--tg-accent)]" /> Forward to...
+                <Forward className="w-4 h-4 text-[var(--tg-accent)]" />
+                Forward {forwardMsgs.length > 1 ? `${forwardMsgs.length} messages ` : ''}to...
               </h3>
               <button
                 type="button"
-                onClick={() => setForwardMsg(null)}
+                onClick={() => setForwardMsgs(null)}
                 className="p-1 rounded-lg hover:bg-[var(--tg-surface)] cursor-pointer"
               >
                 <X className="w-4 h-4" />

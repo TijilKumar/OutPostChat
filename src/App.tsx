@@ -5,6 +5,7 @@ const AdminDashboard = lazy(() =>
   import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
 );
 import { ChatPane } from './components/ChatPane';
+import { JoinGroupModal } from './components/GroupModal';
 import { PrivacySettingsModal, ProfileModal } from './components/Modals';
 import { PrivacyOverlay } from './components/PrivacyOverlay';
 import { Sidebar } from './components/Sidebar';
@@ -83,6 +84,24 @@ export function App() {
 
   const [profileOpen, setProfileOpen] = useState(false);
   const [privacyOpen, setPrivacyOpen] = useState(false);
+  const [pendingJoin, setPendingJoin] = useState<{ token: string; rawKey: string | null } | null>(
+    () => {
+      try {
+        const match = /^\/join\/([a-f0-9]{16,64})/i.exec(window.location.pathname);
+        if (match) {
+          const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+          const payload = { token: match[1], rawKey: hashParams.get('gk') };
+          window.sessionStorage.setItem('outpost_pending_join', JSON.stringify(payload));
+          window.history.replaceState({}, '', '/');
+          return payload;
+        }
+        const saved = window.sessionStorage.getItem('outpost_pending_join');
+        return saved ? (JSON.parse(saved) as { token: string; rawKey: string | null }) : null;
+      } catch {
+        return null;
+      }
+    }
+  );
   const [sidebarWidth, setSidebarWidth] = useState(340);
   const [isMobileChatOpen, setIsMobileChatOpen] = useState(false);
   const resizingRef = useRef(false);
@@ -670,6 +689,30 @@ export function App() {
       {/* Modals & Encrypted Voice Call UI */}
       {profileOpen && <ProfileModal onClose={() => setProfileOpen(false)} />}
       {privacyOpen && <PrivacySettingsModal onClose={() => setPrivacyOpen(false)} />}
+      {pendingJoin && (
+        <JoinGroupModal
+          token={pendingJoin.token}
+          rawKey={pendingJoin.rawKey}
+          onJoined={(conv) => {
+            try {
+              window.sessionStorage.removeItem('outpost_pending_join');
+            } catch {
+              // Ignore
+            }
+            setPendingJoin(null);
+            setActiveConversationId(conv.id);
+            setIsMobileChatOpen(true);
+          }}
+          onClose={() => {
+            try {
+              window.sessionStorage.removeItem('outpost_pending_join');
+            } catch {
+              // Ignore
+            }
+            setPendingJoin(null);
+          }}
+        />
+      )}
       <VoiceCallModal
         call={activeCall}
         audioBlocked={audioBlocked}

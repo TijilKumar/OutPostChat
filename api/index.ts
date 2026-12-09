@@ -14,6 +14,7 @@ import conversationsById from './_handlers/conversations/[id].js';
 import conversationsIndex from './_handlers/conversations/index.js';
 import groupsById from './_handlers/groups/[id].js';
 import groupsIndex from './_handlers/groups/index.js';
+import groupsJoin from './_handlers/groups/join.js';
 import keysPrekeys from './_handlers/keys/prekeys.js';
 import mediaDownloadUrl from './_handlers/media/download-url.js';
 import mediaSandboxBlob from './_handlers/media/sandbox-blob.js';
@@ -26,6 +27,7 @@ import profileUpdate from './_handlers/profile/update.js';
 import pushSubscribe from './_handlers/push/subscribe.js';
 import pushVapidKey from './_handlers/push/vapid-key.js';
 import systemStatus from './_handlers/system/status.js';
+import usersBlock from './_handlers/users/block.js';
 import usersSearch from './_handlers/users/search.js';
 
 type Handler = (req: VercelRequest, res: VercelResponse) => Promise<unknown> | unknown;
@@ -43,6 +45,7 @@ const STATIC_ROUTES: Record<string, Handler> = {
   'calls/signal': callsSignal,
   conversations: conversationsIndex,
   groups: groupsIndex,
+  'groups/join': groupsJoin,
   'keys/prekeys': keysPrekeys,
   'media/download-url': mediaDownloadUrl,
   'media/sandbox-blob': mediaSandboxBlob,
@@ -54,6 +57,7 @@ const STATIC_ROUTES: Record<string, Handler> = {
   'push/subscribe': pushSubscribe,
   'push/vapid-key': pushVapidKey,
   'system/status': systemStatus,
+  'users/block': usersBlock,
   'users/search': usersSearch,
 };
 

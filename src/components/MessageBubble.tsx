@@ -2,8 +2,10 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { motion } from 'framer-motion';
 import {
+  BarChart2,
   Check,
   CheckCheck,
+  CheckSquare,
   Clock,
   Copy,
   CornerUpLeft,
@@ -34,6 +36,11 @@ interface MessageBubbleProps {
   isHighlighted?: boolean;
   peerDisplayName: string;
   senderName?: string;
+  selectionMode?: boolean;
+  isSelected?: boolean;
+  onToggleSelect?: (msg: ChatMessage) => void;
+  onStartSelect?: (msg: ChatMessage) => void;
+  onVotePoll?: (msg: ChatMessage, optionIndices: number[]) => void;
   onReply: (msg: ChatMessage) => void;
   onForward: (msg: ChatMessage) => void;
   onPin: (msg: ChatMessage) => void;
@@ -198,6 +205,11 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
   isGroupEnd,
   isHighlighted,
   senderName,
+  selectionMode,
+  isSelected,
+  onToggleSelect,
+  onStartSelect,
+  onVotePoll,
   onReply,
   onForward,
   onPin,
@@ -454,13 +466,25 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
   };
 
   const reactionCounts = Object.values(message.reactions ?? {}).reduce<Record<string, number>>(
-    (acc, emoji) => {
-      acc[emoji] = (acc[emoji] ?? 0) + 1;
+    (acc, val) => {
+      if (!val || val.startsWith('poll:')) return acc;
+      acc[val] = (acc[val] ?? 0) + 1;
       return acc;
     },
     {}
   );
-  const myReaction = currentUserId ? message.reactions?.[currentUserId] : undefined;
+  const myRawReact = currentUserId ? message.reactions?.[currentUserId] : undefined;
+  const myReaction = myRawReact && !myRawReact.startsWith('poll:') ? myRawReact : undefined;
+
+  const myPollSelection = new Set<number>(
+    myRawReact && myRawReact.startsWith('poll:')
+      ? myRawReact
+          .slice(5)
+          .split(',')
+          .map((n) => Number(n))
+          .filter((n) => Number.isInteger(n) && n >= 0)
+      : []
+  );
 
   const tenorStickerUrl =
     payload?.kind === 'sticker' && isSafeTenorProxyUrl(payload.stickerUrl)
@@ -547,6 +571,18 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
       >
         <Forward className="w-[18px] h-[18px] text-[var(--tg-muted)]" /> Forward
       </button>
+      {onStartSelect && (
+        <button
+          type="button"
+          onClick={() => {
+            onStartSelect(message);
+            setMenuOpen(false);
+          }}
+          className="w-full flex items-center gap-3.5 px-3.5 py-2.5 rounded-xl text-[14.5px] font-medium hover:bg-[var(--tg-surface)] active:bg-[var(--tg-surface)] cursor-pointer transition"
+        >
+          <CheckSquare className="w-[18px] h-[18px] text-[var(--tg-muted)]" /> Select
+        </button>
+      )}
       <button
         type="button"
         onClick={() => {
@@ -634,11 +670,31 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
         touchStartRef.current = null;
         setSwipeX(0);
       }}
+      onClick={() => {
+        if (selectionMode && !isBotMsg && onToggleSelect) {
+          onToggleSelect(message);
+        }
+      }}
       style={swipeX > 0 ? { transform: `translate3d(${swipeX}px, 0, 0)` } : undefined}
       className={`tg-msg-row group relative flex items-end gap-1.5 rounded-xl transition-transform duration-150 ease-out ${
-        isHighlighted ? 'tg-msg-flash py-1 px-1.5' : ''
-      } ${isOwn ? 'justify-end' : 'justify-start'} ${isGroupEnd ? 'mb-2.5' : 'mb-[3px]'}`}
+        selectionMode && !isBotMsg ? 'cursor-pointer select-none' : ''
+      } ${isSelected ? 'bg-[var(--tg-accent)]/18 py-1 px-1.5' : isHighlighted ? 'tg-msg-flash py-1 px-1.5' : ''} ${
+        isOwn ? 'justify-end' : 'justify-start'
+      } ${isGroupEnd ? 'mb-2.5' : 'mb-[3px]'}`}
     >
+      {selectionMode && !isBotMsg && (
+        <div className="self-center mr-1 shrink-0">
+          <div
+            className={`w-5 h-5 rounded-full border-2 flex items-center justify-center transition ${
+              isSelected
+                ? 'bg-[var(--tg-accent)] border-[var(--tg-accent)] text-white'
+                : 'border-[var(--tg-muted)]/60 bg-black/15'
+            }`}
+          >
+            {isSelected && <Check className="w-3 h-3 stroke-[3]" />}
+          </div>
+        </div>
+      )}
       {swipeX > 14 && (
         <div
           style={{
@@ -860,7 +916,7 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
                       alt={mediaMeta?.fileName ?? 'Encrypted media'}
                       draggable={false}
                       onContextMenu={(e) => e.preventDefault()}
-                      onClick={() => onOpenLightbox(mediaUrl, mediaMeta?.fileName ?? 'Image')}
+                      onClick={() => !selectionMode && onOpenLightbox(mediaUrl, mediaMeta?.fileName ?? 'Image')}
                       className="max-h-72 max-w-full rounded-xl object-cover cursor-zoom-in"
                     />
                   ) : (
@@ -992,6 +1048,109 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
                 </button>
               )}
 
+              {/* Encrypted Group Poll */}
+              {payload.kind === 'poll' && payload.poll && (() => {
+                const poll = payload.poll;
+                const optionCounts = new Array<number>(poll.options.length).fill(0);
+                let totalVoters = 0;
+                for (const val of Object.values(message.reactions ?? {})) {
+                  if (!val || !val.startsWith('poll:')) continue;
+                  totalVoters += 1;
+                  const picks = val
+                    .slice(5)
+                    .split(',')
+                    .map((n) => Number(n));
+                  for (const p of picks) {
+                    if (Number.isInteger(p) && p >= 0 && p < optionCounts.length) {
+                      optionCounts[p] += 1;
+                    }
+                  }
+                }
+                const toggleOption = (idx: number) => {
+                  if (selectionMode || !onVotePoll) return;
+                  let next: number[];
+                  if (poll.allowsMultiple) {
+                    const copy = new Set(myPollSelection);
+                    if (copy.has(idx)) copy.delete(idx);
+                    else copy.add(idx);
+                    next = Array.from(copy);
+                  } else {
+                    next = myPollSelection.has(idx) ? [] : [idx];
+                  }
+                  onVotePoll(message, next);
+                };
+
+                return (
+                  <div className="min-w-[235px] sm:min-w-[265px] py-0.5 space-y-2">
+                    <div className="flex items-start gap-2">
+                      <BarChart2 className="w-4 h-4 text-[var(--tg-accent)] shrink-0 mt-0.5" />
+                      <div>
+                        <div className="text-[14.5px] font-semibold leading-snug">
+                          {poll.question}
+                        </div>
+                        <div className="text-[10.5px] opacity-70 mt-0.5">
+                          {poll.anonymous ? 'Anonymous Poll' : 'Group Poll'}
+                          {poll.allowsMultiple ? ' • Multiple choice' : ''}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      {poll.options.map((opt, idx) => {
+                        const count = optionCounts[idx] ?? 0;
+                        const pct = totalVoters > 0 ? Math.round((count / totalVoters) * 100) : 0;
+                        const picked = myPollSelection.has(idx);
+                        return (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleOption(idx);
+                            }}
+                            className={`relative w-full text-left px-3 py-2 rounded-xl overflow-hidden border transition cursor-pointer ${
+                              picked
+                                ? 'border-[var(--tg-accent)] bg-[var(--tg-accent)]/12'
+                                : 'border-[var(--tg-border)] bg-black/10 hover:bg-black/15'
+                            }`}
+                          >
+                            <div
+                              className="absolute inset-y-0 left-0 bg-[var(--tg-accent)]/22 transition-all duration-300 pointer-events-none"
+                              style={{ width: `${pct}%` }}
+                            />
+                            <div className="relative z-10 flex items-center justify-between gap-2 text-xs">
+                              <span className="flex items-center gap-2 min-w-0 font-medium">
+                                <span
+                                  className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                                    picked
+                                      ? 'bg-[var(--tg-accent)] border-[var(--tg-accent)] text-white'
+                                      : 'border-current/40'
+                                  }`}
+                                >
+                                  {picked && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                                </span>
+                                <span className="truncate">{opt}</span>
+                              </span>
+                              {totalVoters > 0 && (
+                                <span className="text-[11px] font-semibold tabular-nums shrink-0 opacity-85">
+                                  {pct}%
+                                </span>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="text-[10.5px] opacity-70">
+                      {totalVoters === 0
+                        ? 'No votes yet — tap an option to vote'
+                        : `${totalVoters} ${totalVoters === 1 ? 'vote' : 'votes'}`}
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* Text Message with Telegram Inline Timestamp */}
               {payload.text && (
                 <div className="text-[14.5px] leading-[1.38] whitespace-pre-wrap break-words after:content-[''] after:block after:clear-both">
@@ -1056,5 +1215,7 @@ export const MessageBubble = React.memo(
     prev.isGroupEnd === next.isGroupEnd &&
     prev.isHighlighted === next.isHighlighted &&
     prev.peerDisplayName === next.peerDisplayName &&
-    prev.senderName === next.senderName
+    prev.senderName === next.senderName &&
+    prev.selectionMode === next.selectionMode &&
+    prev.isSelected === next.isSelected
 );

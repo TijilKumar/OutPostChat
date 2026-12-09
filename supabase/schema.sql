@@ -367,3 +367,25 @@ CREATE TABLE IF NOT EXISTS public.group_messages (
 CREATE INDEX IF NOT EXISTS idx_group_messages_created ON public.group_messages (group_id, created_at ASC);
 CREATE INDEX IF NOT EXISTS idx_group_messages_expires ON public.group_messages (expires_at) WHERE expires_at IS NOT NULL;
 ALTER TABLE public.group_messages ENABLE ROW LEVEL SECURITY;
+
+-- ------------------------------------------------------------------------------
+-- 15. Revocable Group Invite Links
+-- ------------------------------------------------------------------------------
+ALTER TABLE public.groups
+  ADD COLUMN IF NOT EXISTS invite_token TEXT UNIQUE;
+CREATE INDEX IF NOT EXISTS idx_groups_invite_token ON public.groups (invite_token) WHERE invite_token IS NOT NULL;
+
+-- ------------------------------------------------------------------------------
+-- 16. Blocked Users (DM & Call Enforcement)
+-- ------------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.blocked_users (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  blocker_id UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+  blocked_id UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT unique_block_pair UNIQUE (blocker_id, blocked_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_blocked_users_blocker ON public.blocked_users (blocker_id);
+CREATE INDEX IF NOT EXISTS idx_blocked_users_blocked ON public.blocked_users (blocked_id);
+ALTER TABLE public.blocked_users ENABLE ROW LEVEL SECURITY;

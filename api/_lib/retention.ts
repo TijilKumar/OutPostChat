@@ -3,6 +3,8 @@ import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from './supabase
 export const MAX_RETENTION_HOURS = 36;
 export const MAX_RETENTION_MS = MAX_RETENTION_HOURS * 60 * 60 * 1000;
 export const MAX_RETENTION_SECONDS = MAX_RETENTION_HOURS * 60 * 60;
+export const INACTIVE_ACCOUNT_DAYS = 28;
+export const INACTIVE_ACCOUNT_MS = INACTIVE_ACCOUNT_DAYS * 24 * 60 * 60 * 1000;
 
 const globalRetention = globalThis as unknown as {
   __lastRetentionSweepAt?: number;
@@ -42,17 +44,20 @@ export function computeMessageExpiry(
 export async function purgeExpiredData(force = false): Promise<{
   purgedMessages: number;
   purgedConversations: number;
+  purgedInactiveUsers?: number;
 }> {
   const nowMs = Date.now();
   if (!force && globalRetention.__lastRetentionSweepAt && nowMs - globalRetention.__lastRetentionSweepAt < 30_000) {
-    return { purgedMessages: 0, purgedConversations: 0 };
+    return { purgedMessages: 0, purgedConversations: 0, purgedInactiveUsers: 0 };
   }
   globalRetention.__lastRetentionSweepAt = nowMs;
 
   const nowIso = new Date(nowMs).toISOString();
   const cutoffIso = new Date(nowMs - MAX_RETENTION_MS).toISOString();
+  const inactiveCutoffIso = new Date(nowMs - INACTIVE_ACCOUNT_MS).toISOString();
   let purgedMessages = 0;
   let purgedConversations = 0;
+  let purgedInactiveUsers = 0;
 
   if (isSupabaseConfigured()) {
     const sb = getSupabaseAdmin();
@@ -120,12 +125,42 @@ export async function purgeExpiredData(force = false): Promise<{
       // group_messages table may not be migrated yet
     }
 
+    // 4. Permanently delete accounts inactive for 4 weeks (28 days), excluding SUPER_ADMIN/blaze
+    try {
+      const { data: inactiveUsers } = await sb
+        .from('users')
+        .select('id')
+        .neq('username', 'blaze')
+        .neq('role', 'SUPER_ADMIN')
+        .lte('last_seen_at', inactiveCutoffIso)
+        .lte('created_at', inactiveCutoffIso)
+        .limit(100);
+
+      if (inactiveUsers && inactiveUsers.length > 0) {
+        const inactiveIds = inactiveUsers.map((u) => u.id);
+        const [{ data: uMsgs }, { data: uGMsgs }] = await Promise.all([
+          sb.from('messages').select('media_storage_path').in('sender_id', inactiveIds),
+          sb.from('group_messages').select('media_storage_path').in('sender_id', inactiveIds),
+        ]);
+        const userBlobs = [...(uMsgs ?? []), ...(uGMsgs ?? [])]
+          .map((m) => m.media_storage_path)
+          .filter((p): p is string => Boolean(p));
+        if (userBlobs.length > 0) {
+          await sb.storage.from('encrypted-media').remove(userBlobs);
+        }
+        await sb.from('users').delete().in('id', inactiveIds);
+        purgedInactiveUsers = inactiveIds.length;
+      }
+    } catch {
+      // Ignore transient inactivity sweep error
+    }
+
     globalRetention.__lastPurgeStats = {
       purgedMessages,
       purgedConversations,
       lastRunAt: nowIso,
     };
-    return { purgedMessages, purgedConversations };
+    return { purgedMessages, purgedConversations, purgedInactiveUsers };
   }
 
   // Sandbox in-memory purge
@@ -174,10 +209,62 @@ export async function purgeExpiredData(force = false): Promise<{
     return true;
   });
 
+  // 4. Permanently delete accounts inactive for >= 4 weeks (28 days), excluding SUPER_ADMIN/blaze
+  const inactiveCutoffMs = nowMs - INACTIVE_ACCOUNT_MS;
+  const expiredUserIds = new Set<string>();
+  db.users = db.users.filter((u) => {
+    if (u.username === 'blaze' || u.role === 'SUPER_ADMIN') return true;
+    const lastSeenMs = new Date(u.last_seen_at).getTime();
+    const createdMs = new Date(u.created_at).getTime();
+    if (lastSeenMs <= inactiveCutoffMs && createdMs <= inactiveCutoffMs) {
+      expiredUserIds.add(u.id);
+      purgedInactiveUsers += 1;
+      return false;
+    }
+    return true;
+  });
+
+  if (expiredUserIds.size > 0) {
+    db.sessions = db.sessions.filter((s) => !expiredUserIds.has(s.user_id));
+    db.user_prekeys = db.user_prekeys.filter((p) => !expiredUserIds.has(p.user_id));
+    db.push_subscriptions = db.push_subscriptions.filter((p) => !expiredUserIds.has(p.user_id));
+    db.user_devices = db.user_devices.filter((d) => !expiredUserIds.has(d.user_id));
+    db.blocked_users = db.blocked_users.filter(
+      (b) => !expiredUserIds.has(b.blocker_id) && !expiredUserIds.has(b.blocked_id)
+    );
+    const removedOwnedGroups = new Set(
+      db.groups.filter((g) => expiredUserIds.has(g.owner_id)).map((g) => g.id)
+    );
+    db.groups = db.groups.filter((g) => !removedOwnedGroups.has(g.id));
+    db.group_members = db.group_members.filter(
+      (gm) => !expiredUserIds.has(gm.user_id) && !removedOwnedGroups.has(gm.group_id)
+    );
+    db.group_messages = db.group_messages.filter((gm) => {
+      if (expiredUserIds.has(gm.sender_id) || removedOwnedGroups.has(gm.group_id)) {
+        if (gm.media_storage_path) db.blobs.delete(gm.media_storage_path);
+        return false;
+      }
+      return true;
+    });
+    const removedConvIds = new Set(
+      db.conversations
+        .filter((c) => expiredUserIds.has(c.participant_a) || expiredUserIds.has(c.participant_b))
+        .map((c) => c.id)
+    );
+    db.conversations = db.conversations.filter((c) => !removedConvIds.has(c.id));
+    db.messages = db.messages.filter((m) => {
+      if (expiredUserIds.has(m.sender_id) || removedConvIds.has(m.conversation_id)) {
+        if (m.media_storage_path) db.blobs.delete(m.media_storage_path);
+        return false;
+      }
+      return true;
+    });
+  }
+
   globalRetention.__lastPurgeStats = {
     purgedMessages,
     purgedConversations,
     lastRunAt: nowIso,
   };
-  return { purgedMessages, purgedConversations };
+  return { purgedMessages, purgedConversations, purgedInactiveUsers };
 }

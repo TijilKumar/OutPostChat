@@ -169,8 +169,15 @@ export interface SandboxDb {
     bio: string;
     avatar_url: string | null;
     owner_id: string;
+    invite_token?: string | null;
     disappearing_seconds: number;
     last_message_at: string;
+    created_at: string;
+  }>;
+  blocked_users: Array<{
+    id: string;
+    blocker_id: string;
+    blocked_id: string;
     created_at: string;
   }>;
   group_members: Array<{
@@ -233,6 +240,7 @@ export function getSandboxDb(): SandboxDb {
       groups: [],
       group_members: [],
       group_messages: [],
+      blocked_users: [],
       blobs: new Map(),
     };
   }

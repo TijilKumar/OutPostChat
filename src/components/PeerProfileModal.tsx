@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   ArrowLeft,
+  Ban,
   Bell,
   BellOff,
   Check,
@@ -17,6 +18,7 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
+import { apiFetch } from '../lib/api';
 import { isPeerKeyVerifiedLocally } from '../lib/keyPinning';
 import { useAppStore } from '../store/useAppStore';
 import type { ChatMessage, ConversationSummary, PublicUser } from '../types';
@@ -83,7 +85,32 @@ export const PeerInfoBody: React.FC<PeerInfoProps> = ({
   const keyChangesByPeerId = useAppStore((s) => s.keyChangesByPeerId);
   const verifiedPinsVersion = useAppStore((s) => s.verifiedPinsVersion);
   const toggleMuteConversation = useAppStore((s) => s.toggleMuteConversation);
+  const upsertConversation = useAppStore((s) => s.upsertConversation);
   const pushToast = useAppStore((s) => s.pushToast);
+  const [blockBusy, setBlockBusy] = useState(false);
+
+  const handleToggleBlock = async () => {
+    if (conversation.isBot || conversation.isGroup || blockBusy) return;
+    const nextAction = conversation.isBlockedByMe ? 'unblock' : 'block';
+    setBlockBusy(true);
+    try {
+      await apiFetch('/api/users/block', {
+        method: 'POST',
+        body: JSON.stringify({ userId: peer.id, action: nextAction }),
+      });
+      upsertConversation({ ...conversation, isBlockedByMe: nextAction === 'block' });
+      pushToast(
+        nextAction === 'block'
+          ? `Blocked @${peer.username} — cannot message or call you`
+          : `Unblocked @${peer.username}`,
+        nextAction === 'block' ? 'warning' : 'success'
+      );
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Block update failed', 'danger');
+    } finally {
+      setBlockBusy(false);
+    }
+  };
 
   const isMuted = Boolean(mutedConvIds[conversation.id]);
   const isKeyChanged = Boolean(keyChangesByPeerId[peer.id]);
@@ -435,6 +462,37 @@ export const PeerInfoBody: React.FC<PeerInfoProps> = ({
                   }`}
                 />
               </button>
+
+              {!conversation.isGroup && (
+                <button
+                  type="button"
+                  disabled={blockBusy}
+                  onClick={() => void handleToggleBlock()}
+                  className="w-full px-3.5 py-3 flex items-center justify-between gap-3 text-left hover:bg-rose-500/10 transition cursor-pointer disabled:opacity-50"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div
+                      className={`text-[13.5px] font-medium flex items-center gap-1.5 ${
+                        conversation.isBlockedByMe
+                          ? 'text-emerald-500'
+                          : 'text-rose-500 dark:text-rose-400'
+                      }`}
+                    >
+                      <Ban className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">
+                        {conversation.isBlockedByMe
+                          ? `Unblock @${peer.username}`
+                          : `Block @${peer.username}`}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-[var(--tg-muted)] truncate">
+                      {conversation.isBlockedByMe
+                        ? 'Allow messages & calls again'
+                        : 'Stop incoming DMs & voice calls'}
+                    </div>
+                  </div>
+                </button>
+              )}
             </>
           )}
         </div>

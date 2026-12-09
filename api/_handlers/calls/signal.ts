@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { sendPrivacySafePush } from '../../_lib/push.js';
 import { authenticateRequest, verifyCsrfAndOrigin } from '../../_lib/security.js';
 import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from '../../_lib/supabase.js';
+import { checkPairBlockedSandbox, checkPairBlockedSupabase } from '../users/block.js';
 
 const signalPostSchema = z
   .object({
@@ -76,6 +77,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       if (!validMembers) {
         return res.status(404).json({ error: 'Conversation not found' });
       }
+      const blk = await checkPairBlockedSupabase(sb, auth.user.id, targetUserId);
+      if (blk.blockedByMe || blk.blockedMe) {
+        return res.status(403).json({ error: 'Call blocked due to user block status' });
+      }
     } else {
       const db = getSandboxDb();
       const conv = db.conversations.find((c) => c.id === conversationId);
@@ -85,6 +90,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           (conv.participant_b === auth.user.id && conv.participant_a === targetUserId));
       if (!validMembers) {
         return res.status(404).json({ error: 'Conversation not found' });
+      }
+      const blk = checkPairBlockedSandbox(auth.user.id, targetUserId);
+      if (blk.blockedByMe || blk.blockedMe) {
+        return res.status(403).json({ error: 'Call blocked due to user block status' });
       }
     }
 

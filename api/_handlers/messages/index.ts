@@ -6,6 +6,7 @@ import { sendPrivacySafePush } from '../../_lib/push.js';
 import { computeMessageExpiry, purgeExpiredData } from '../../_lib/retention.js';
 import { authenticateRequest, verifyCsrfAndOrigin } from '../../_lib/security.js';
 import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from '../../_lib/supabase.js';
+import { checkPairBlockedSandbox, checkPairBlockedSupabase } from '../users/block.js';
 
 const sendMessageSchema = z
   .object({
@@ -321,6 +322,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         });
       }
 
+      const peerId = conv.participant_a === auth.user.id ? conv.participant_b : conv.participant_a;
+      const { blockedByMe, blockedMe } = await checkPairBlockedSupabase(sb, auth.user.id, peerId);
+      if (blockedByMe || blockedMe) {
+        return res.status(403).json({
+          error: blockedByMe
+            ? 'You blocked this user. Unblock to send messages.'
+            : 'You cannot send messages to this user.',
+        });
+      }
+
       const expiresAt = computeMessageExpiry(now, conv.disappearing_seconds);
 
       const { data: inserted, error } = await sb
@@ -449,6 +460,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         },
       });
     }
+    const peerId = conv.participant_a === auth.user.id ? conv.participant_b : conv.participant_a;
+    const { blockedByMe, blockedMe } = checkPairBlockedSandbox(auth.user.id, peerId);
+    if (blockedByMe || blockedMe) {
+      return res.status(403).json({
+        error: blockedByMe
+          ? 'You blocked this user. Unblock to send messages.'
+          : 'You cannot send messages to this user.',
+      });
+    }
+
     const expiresAt = computeMessageExpiry(now, conv.disappearing_seconds);
 
     const record = {

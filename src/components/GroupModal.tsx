@@ -3,9 +3,14 @@ import { motion } from 'framer-motion';
 import {
   Camera,
   Check,
+  Copy,
+  Link2,
   Lock,
   LogOut,
+  RefreshCw,
   Search,
+  Shield,
+  ShieldOff,
   Trash2,
   UserMinus,
   UserPlus,
@@ -328,6 +333,9 @@ export const EditGroupModal: React.FC<{
   const [addQuery, setAddQuery] = useState('');
   const [addResults, setAddResults] = useState<PublicUser[]>([]);
   const [addingId, setAddingId] = useState<string | null>(null);
+  const [inviteBusy, setInviteBusy] = useState(false);
+  const [copiedInvite, setCopiedInvite] = useState(false);
+  const rawGroupKey = useAppStore((s) => s.rawGroupKeys[conversation.id]);
 
   useEffect(() => {
     const q = addQuery.trim().toLowerCase().replace(/^@/, '');
@@ -481,6 +489,94 @@ export const EditGroupModal: React.FC<{
     }
   };
 
+  const handleToggleRole = async (member: GroupMemberSummary) => {
+    if (!isOwner || member.groupRole === 'owner') return;
+    const nextRole: 'admin' | 'member' = member.groupRole === 'admin' ? 'member' : 'admin';
+    try {
+      await apiFetch(`/api/groups/${conversation.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ action: 'set_role', userId: member.id, role: nextRole }),
+      });
+      const nextMembers = (conversation.members ?? []).map((m) =>
+        m.id === member.id ? { ...m, groupRole: nextRole } : m
+      );
+      upsertConversation({ ...conversation, members: nextMembers });
+      pushToast(
+        nextRole === 'admin'
+          ? `Promoted @${member.username} to Admin`
+          : `Removed Admin role from @${member.username}`,
+        'success'
+      );
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Could not update role', 'danger');
+    }
+  };
+
+  const buildInviteUrl = (token: string, keyB64: string) =>
+    `${window.location.origin}/join/${token}#gk=${encodeURIComponent(keyB64)}`;
+
+  const handleGenerateInvite = async () => {
+    if (!isAdmin) return;
+    setInviteBusy(true);
+    try {
+      let keyB64 = useAppStore.getState().rawGroupKeys[conversation.id];
+      if (!keyB64) {
+        await ensureConversationKey(conversation.id, conversation.peer);
+        keyB64 = useAppStore.getState().rawGroupKeys[conversation.id];
+      }
+      if (!keyB64) {
+        pushToast('Group key not unlocked yet', 'danger');
+        return;
+      }
+      const res = await apiFetch<{ inviteToken: string | null }>(`/api/groups/${conversation.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ action: 'generate_invite' }),
+      });
+      upsertConversation({ ...conversation, inviteToken: res.inviteToken });
+      if (res.inviteToken) {
+        const url = buildInviteUrl(res.inviteToken, keyB64);
+        await navigator.clipboard?.writeText(url).catch(() => {});
+        pushToast('Invite link generated & copied!', 'success');
+      }
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Could not generate invite link', 'danger');
+    } finally {
+      setInviteBusy(false);
+    }
+  };
+
+  const handleRevokeInvite = async () => {
+    if (!isAdmin) return;
+    setInviteBusy(true);
+    try {
+      await apiFetch(`/api/groups/${conversation.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ action: 'revoke_invite' }),
+      });
+      upsertConversation({ ...conversation, inviteToken: null });
+      pushToast('Invite link revoked — old link is now dead', 'info');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Could not revoke invite link', 'danger');
+    } finally {
+      setInviteBusy(false);
+    }
+  };
+
+  const handleCopyInvite = async () => {
+    if (!conversation.inviteToken) return;
+    let keyB64 = rawGroupKey;
+    if (!keyB64) {
+      await ensureConversationKey(conversation.id, conversation.peer);
+      keyB64 = useAppStore.getState().rawGroupKeys[conversation.id];
+    }
+    if (!keyB64) return;
+    const url = buildInviteUrl(conversation.inviteToken, keyB64);
+    await navigator.clipboard.writeText(url);
+    setCopiedInvite(true);
+    pushToast('Copied invite link to clipboard', 'success');
+    window.setTimeout(() => setCopiedInvite(false), 1800);
+  };
+
   const handleLeaveOrDelete = async (isDelete: boolean) => {
     try {
       if (isDelete) {
@@ -615,6 +711,65 @@ export const EditGroupModal: React.FC<{
           )}
         </form>
 
+        {/* Revocable Invite Link (Owner & Admins) */}
+        {isAdmin && (
+          <div className="pt-2 border-t border-[var(--tg-border)] space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold uppercase tracking-wider text-[var(--tg-muted)] flex items-center gap-1.5">
+                <Link2 className="w-3.5 h-3.5 text-[var(--tg-accent)]" /> Invite Link
+              </span>
+              <span className="text-[10.5px] text-[var(--tg-muted)]">
+                Key stays in #fragment
+              </span>
+            </div>
+
+            {conversation.inviteToken && rawGroupKey ? (
+              <div className="space-y-2">
+                <div className="px-3 py-2 rounded-xl bg-[var(--tg-surface)] border border-[var(--tg-border)] text-[11px] font-mono text-[var(--tg-muted)] truncate">
+                  {buildInviteUrl(conversation.inviteToken, rawGroupKey)}
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyInvite()}
+                    className="flex-1 py-2 rounded-xl bg-[var(--tg-accent)]/15 hover:bg-[var(--tg-accent)]/25 text-[var(--tg-accent)] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    {copiedInvite ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedInvite ? 'Copied' : 'Copy Link'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={inviteBusy}
+                    onClick={() => void handleGenerateInvite()}
+                    className="px-3 py-2 rounded-xl bg-[var(--tg-surface)] hover:bg-[var(--tg-surface-hover)] text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                    title="Reset link (invalidates previous link)"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" /> Reset
+                  </button>
+                  <button
+                    type="button"
+                    disabled={inviteBusy}
+                    onClick={() => void handleRevokeInvite()}
+                    className="px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 text-xs font-semibold cursor-pointer"
+                  >
+                    Revoke
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={inviteBusy}
+                onClick={() => void handleGenerateInvite()}
+                className="w-full py-2 rounded-xl bg-[var(--tg-surface)] hover:bg-[var(--tg-surface-hover)] border border-[var(--tg-border)] text-xs font-semibold text-[var(--tg-accent)] flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Link2 className="w-3.5 h-3.5" />
+                {inviteBusy ? 'Creating Link...' : 'Create Revocable Invite Link'}
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Members List & Add Member */}
         <div className="pt-2 border-t border-[var(--tg-border)] space-y-2.5">
           <div className="flex items-center justify-between">
@@ -683,16 +838,43 @@ export const EditGroupModal: React.FC<{
                     </div>
                   </div>
                 </div>
-                {isAdmin && m.groupRole !== 'owner' && m.id !== user.id && (
-                  <button
-                    type="button"
-                    onClick={() => void handleRemoveMember(m.id, m.username)}
-                    title={`Remove @${m.username}`}
-                    className="p-1.5 rounded-lg text-rose-400 hover:bg-rose-500/15 cursor-pointer shrink-0"
-                  >
-                    <UserMinus className="w-3.5 h-3.5" />
-                  </button>
-                )}
+                <div className="flex items-center gap-1 shrink-0">
+                  {isOwner && m.groupRole !== 'owner' && m.id !== user.id && (
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleRole(m)}
+                      title={
+                        m.groupRole === 'admin'
+                          ? `Remove Admin from @${m.username}`
+                          : `Make @${m.username} Admin`
+                      }
+                      className={`p-1.5 rounded-lg cursor-pointer transition ${
+                        m.groupRole === 'admin'
+                          ? 'text-amber-400 bg-amber-500/15 hover:bg-amber-500/25'
+                          : 'text-[var(--tg-muted)] hover:text-[var(--tg-accent)] hover:bg-[var(--tg-surface)]'
+                      }`}
+                    >
+                      {m.groupRole === 'admin' ? (
+                        <ShieldOff className="w-3.5 h-3.5" />
+                      ) : (
+                        <Shield className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  )}
+                  {isAdmin &&
+                    m.groupRole !== 'owner' &&
+                    m.id !== user.id &&
+                    (isOwner || m.groupRole !== 'admin') && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRemoveMember(m.id, m.username)}
+                        title={`Remove @${m.username}`}
+                        className="p-1.5 rounded-lg text-rose-400 hover:bg-rose-500/15 cursor-pointer shrink-0"
+                      >
+                        <UserMinus className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                </div>
               </div>
             ))}
           </div>
@@ -716,6 +898,171 @@ export const EditGroupModal: React.FC<{
             </button>
           )}
         </div>
+      </motion.div>
+    </div>
+  );
+};
+
+export const JoinGroupModal: React.FC<{
+  token: string;
+  rawKey: string | null;
+  onJoined: (conv: ConversationSummary) => void;
+  onClose: () => void;
+}> = ({ token, rawKey, onJoined, onClose }) => {
+  const user = useAppStore((s) => s.user);
+  const privateKeys = useAppStore((s) => s.privateKeys);
+  const upsertConversation = useAppStore((s) => s.upsertConversation);
+  const setRawGroupKey = useAppStore((s) => s.setRawGroupKey);
+  const setConversationKey = useAppStore((s) => s.setConversationKey);
+  const pushToast = useAppStore((s) => s.pushToast);
+
+  const [preview, setPreview] = useState<{
+    id: string;
+    username: string;
+    name: string;
+    bio: string;
+    avatarUrl: string | null;
+    memberCount: number;
+    alreadyMember: boolean;
+  } | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [joining, setJoining] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    void apiFetch<{
+      group: {
+        id: string;
+        username: string;
+        name: string;
+        bio: string;
+        avatarUrl: string | null;
+        memberCount: number;
+        alreadyMember: boolean;
+      };
+    }>(`/api/groups/join?token=${encodeURIComponent(token)}`)
+      .then((res) => {
+        if (active) setPreview(res.group);
+      })
+      .catch((err) => {
+        if (active) setError(err instanceof Error ? err.message : 'Invalid or revoked invite link');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [token]);
+
+  const handleJoin = async () => {
+    if (!user || !privateKeys || !preview) return;
+    if (!rawKey && !preview.alreadyMember) {
+      pushToast('This invite link is missing the E2EE key fragment (#gk=...)', 'danger');
+      return;
+    }
+    setJoining(true);
+    try {
+      const wrapped = rawKey
+        ? await encryptGroupKeyForMember({
+            myIdentityPrivateKeyBase64: privateKeys.identityPrivateKey,
+            mySigningPrivateKeyBase64: privateKeys.signingPrivateKey,
+            memberIdentityPublicKeyBase64: user.identityPublicKey,
+            groupId: preview.id,
+            rawGroupKeyBase64: rawKey,
+          })
+        : 'v1gk:existing';
+      const res = await apiFetch<{ conversation: ConversationSummary }>('/api/groups/join', {
+        method: 'POST',
+        body: JSON.stringify({ token, encryptedGroupKey: wrapped }),
+      });
+      if (rawKey) {
+        const aesKey = await importGroupAesKey(rawKey);
+        setRawGroupKey(res.conversation.id, rawKey);
+        setConversationKey(res.conversation.id, aesKey);
+      }
+      upsertConversation(res.conversation);
+      pushToast(`Joined @${res.conversation.peer.username}`, 'success');
+      onJoined(res.conversation);
+      onClose();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Failed to join group', 'danger');
+    } finally {
+      setJoining(false);
+    }
+  };
+
+  return (
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+    >
+      <motion.div
+        onClick={(e) => e.stopPropagation()}
+        initial={{ opacity: 0, scale: 0.95 }}
+        animate={{ opacity: 1, scale: 1 }}
+        className="w-full max-w-sm rounded-3xl bg-[var(--tg-sidebar)] border border-[var(--tg-border)] shadow-2xl p-6 text-center space-y-4"
+      >
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1 rounded-lg hover:bg-[var(--tg-surface)] cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {loading ? (
+          <div className="py-8 text-xs text-[var(--tg-muted)]">Verifying invite link...</div>
+        ) : error || !preview ? (
+          <div className="py-6 space-y-3">
+            <p className="text-sm font-semibold text-rose-400">
+              {error ?? 'Invite link invalid or revoked'}
+            </p>
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 rounded-xl bg-[var(--tg-surface)] text-xs font-semibold cursor-pointer"
+            >
+              Close
+            </button>
+          </div>
+        ) : (
+          <>
+            <div className="flex justify-center">
+              <Avatar
+                username={preview.username}
+                displayName={preview.name}
+                avatarUrl={preview.avatarUrl}
+                size="xl"
+              />
+            </div>
+            <div>
+              <h3 className="text-lg font-bold">{preview.name}</h3>
+              <p className="text-xs text-[var(--tg-accent)]">
+                @{preview.username} • {preview.memberCount} members
+              </p>
+              {preview.bio && (
+                <p className="text-xs text-[var(--tg-muted)] mt-2 leading-relaxed">{preview.bio}</p>
+              )}
+            </div>
+            <button
+              type="button"
+              disabled={joining}
+              onClick={() => void handleJoin()}
+              className="w-full py-2.5 rounded-xl bg-[var(--tg-accent)] hover:bg-[var(--tg-accent-hover)] text-white text-sm font-semibold cursor-pointer transition disabled:opacity-50"
+            >
+              {joining
+                ? 'Unlocking & Joining...'
+                : preview.alreadyMember
+                ? 'Open Group'
+                : 'Join Encrypted Group'}
+            </button>
+          </>
+        )}
       </motion.div>
     </div>
   );

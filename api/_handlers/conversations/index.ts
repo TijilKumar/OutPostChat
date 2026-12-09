@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { purgeExpiredData } from '../../_lib/retention.js';
 import { authenticateRequest, verifyCsrfAndOrigin } from '../../_lib/security.js';
 import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from '../../_lib/supabase.js';
+import { checkPairBlockedSandbox, checkPairBlockedSupabase } from '../users/block.js';
 
 const createConvSchema = z
   .object({
@@ -133,6 +134,23 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         unreadByConv.set(row.conversation_id, (unreadByConv.get(row.conversation_id) ?? 0) + 1);
       }
 
+      const blockedByMeSet = new Set<string>();
+      const blockedMeSet = new Set<string>();
+      if (safeConvs.length > 0) {
+        try {
+          const { data: blkRows } = await sb
+            .from('blocked_users')
+            .select('blocker_id, blocked_id')
+            .or(`blocker_id.eq.${auth.user.id},blocked_id.eq.${auth.user.id}`);
+          for (const b of blkRows ?? []) {
+            if (b.blocker_id === auth.user.id) blockedByMeSet.add(b.blocked_id);
+            if (b.blocked_id === auth.user.id) blockedMeSet.add(b.blocker_id);
+          }
+        } catch {
+          // blocked_users table may not be migrated yet
+        }
+      }
+
       const results = safeConvs.map((c) => {
         const peerId = c.participant_a === auth.user.id ? c.participant_b : c.participant_a;
         const peer = peerMap.get(peerId);
@@ -141,6 +159,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         const lm = lastMsgByConv.get(c.id) ?? null;
         return {
           id: c.id,
+          isBlockedByMe: blockedByMeSet.has(peerId),
+          hasBlockedMe: blockedMeSet.has(peerId),
           peer: {
             id: peer.id,
             username: peer.username,
@@ -253,6 +273,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
               id: g.id,
               isGroup: true,
               groupRole: myMem.role,
+              inviteToken:
+                myMem.role === 'owner' || myMem.role === 'admin'
+                  ? (g as { invite_token?: string | null }).invite_token ?? null
+                  : null,
               encryptedGroupKey: myMem.encrypted_group_key,
               keySenderId: myMem.key_sender_id,
               memberCount: grpMembers.length,
@@ -327,8 +351,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         const unreadCount = visibleMsgs.filter(
           (m) => m.sender_id !== auth.user.id && m.status !== 'read'
         ).length;
+        const blk = checkPairBlockedSandbox(auth.user.id, peerId);
         return {
           id: c.id,
+          isBlockedByMe: blk.blockedByMe,
+          hasBlockedMe: blk.blockedMe,
           peer: {
             id: peer.id,
             username: peer.username,
@@ -402,6 +429,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           id: g.id,
           isGroup: true,
           groupRole: myMem.role,
+          inviteToken:
+            myMem.role === 'owner' || myMem.role === 'admin' ? g.invite_token ?? null : null,
           encryptedGroupKey: myMem.encrypted_group_key,
           keySenderId: myMem.key_sender_id,
           memberCount: grpMembers.length,
@@ -475,6 +504,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       if (!peer || peer.is_banned) {
         return res.status(404).json({ error: 'User not found' });
       }
+      const { blockedByMe, blockedMe } = await checkPairBlockedSupabase(sb, auth.user.id, peer.id);
+      if (blockedByMe || blockedMe) {
+        return res.status(403).json({
+          error: blockedByMe
+            ? 'You blocked this user. Unblock them first to start a chat.'
+            : 'This user is not accepting messages.',
+        });
+      }
 
       const [participantA, participantB] =
         auth.user.id < peer.id ? [auth.user.id, peer.id] : [peer.id, auth.user.id];
@@ -527,6 +564,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const db = getSandboxDb();
     const peer = db.users.find((u) => u.username === parsed.data.peerUsername && !u.is_banned);
     if (!peer) return res.status(404).json({ error: 'User not found' });
+    const { blockedByMe, blockedMe } = checkPairBlockedSandbox(auth.user.id, peer.id);
+    if (blockedByMe || blockedMe) {
+      return res.status(403).json({
+        error: blockedByMe
+          ? 'You blocked this user. Unblock them first to start a chat.'
+          : 'This user is not accepting messages.',
+      });
+    }
 
     const [participantA, participantB] =
       auth.user.id < peer.id ? [auth.user.id, peer.id] : [peer.id, auth.user.id];
