@@ -2120,6 +2120,25 @@ describe('API Hardening, Zero-IDOR, Immutable Username & Blaze 404 Guard', () =>
     expect(cReq.getResult().statusCode).toBe(200);
     const convId = (cReq.getResult().jsonBody as { conversation: { id: string } }).conversation.id;
 
+    // 0. Regular message with scheduledFor: null must succeed (regression guard)
+    const normalReq = createMockReqRes({
+      method: 'POST',
+      cookies: alice.cookies,
+      headers: { 'x-outpost-csrf': alice.cookies.outpost_csrf },
+      body: {
+        conversationId: convId,
+        clientMsgId: '22222222-2222-4222-8222-222222222200',
+        ciphertext: 'cipher-normal-123',
+        iv: 'iv12345678901233',
+        aad: `${convId}:${alice.userId}:22222222-2222-4222-8222-222222222200`,
+        signature: 's'.repeat(64),
+        silent: false,
+        scheduledFor: null,
+      },
+    });
+    await messagesHandler(normalReq.req, normalReq.res);
+    expect(normalReq.getResult().statusCode).toBe(201);
+
     // 1. Send silent message
     const silentReq = createMockReqRes({
       method: 'POST',
@@ -2161,23 +2180,23 @@ describe('API Hardening, Zero-IDOR, Immutable Username & Blaze 404 Guard', () =>
     expect(schedReq.getResult().statusCode).toBe(201);
     const schedId = (schedReq.getResult().jsonBody as { message: { id: string } }).message.id;
 
-    // Alice sees 2 messages (silent + pending scheduled)
+    // Alice sees 3 messages (normal + silent + pending scheduled)
     const aliceList = createMockReqRes({
       method: 'GET',
       cookies: alice.cookies,
       query: { conversationId: convId },
     });
     await messagesHandler(aliceList.req, aliceList.res);
-    expect((aliceList.getResult().jsonBody as { messages: unknown[] }).messages).toHaveLength(2);
+    expect((aliceList.getResult().jsonBody as { messages: unknown[] }).messages).toHaveLength(3);
 
-    // Bob ONLY sees 1 message (silent) while scheduled message is in the future
+    // Bob ONLY sees 2 messages (normal + silent) while scheduled message is in the future
     const bobListBefore = createMockReqRes({
       method: 'GET',
       cookies: bob.cookies,
       query: { conversationId: convId },
     });
     await messagesHandler(bobListBefore.req, bobListBefore.res);
-    expect((bobListBefore.getResult().jsonBody as { messages: unknown[] }).messages).toHaveLength(1);
+    expect((bobListBefore.getResult().jsonBody as { messages: unknown[] }).messages).toHaveLength(2);
 
     // Bob cannot force-dispatch Alice's scheduled message -> 403
     const bobSendNow = createMockReqRes({
@@ -2207,6 +2226,6 @@ describe('API Hardening, Zero-IDOR, Immutable Username & Blaze 404 Guard', () =>
       query: { conversationId: convId },
     });
     await messagesHandler(bobListAfter.req, bobListAfter.res);
-    expect((bobListAfter.getResult().jsonBody as { messages: unknown[] }).messages).toHaveLength(2);
+    expect((bobListAfter.getResult().jsonBody as { messages: unknown[] }).messages).toHaveLength(3);
   });
 });

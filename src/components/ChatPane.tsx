@@ -389,8 +389,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           signature: env.signature,
           mediaStoragePath: finalPayload.media?.storagePath ?? null,
           mediaSizeBytes: finalPayload.media?.sizeBytes ?? 0,
-          silent: Boolean(options?.silent),
-          scheduledFor: options?.scheduledFor ?? null,
+          ...(options?.silent ? { silent: true } : {}),
+          ...(options?.scheduledFor ? { scheduledFor: options.scheduledFor } : {}),
         }),
       });
       const saved: ChatMessage = {

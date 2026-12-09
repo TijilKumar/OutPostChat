@@ -196,7 +196,7 @@ function renderInlineFormatting(
   mentionClass: string,
   onMentionClick?: (username: string) => void
 ): React.ReactNode {
-  const tokenRegex = /(```[\s\S]+?```|\|\|.+?\|\||\*\*.+?\*\*|\*[^*\n]+?\*|`[^`\n]+?`)/g;
+  const tokenRegex = /(```[\s\S]+?```|\|\|[\s\S]+?\|\||\*\*.+?\*\*|\*[^*\n]+?\*|`[^`\n]+?`)/g;
   const parts = chunk.split(tokenRegex);
   return parts.map((segment, idx) => {
     const k = `${keyPrefix}-fmt-${idx}`;

@@ -18,8 +18,8 @@ const sendMessageSchema = z
     signature: z.string().min(40).max(200),
     mediaStoragePath: z.string().max(300).nullable().optional(),
     mediaSizeBytes: z.number().int().min(0).max(26_214_400).optional(),
-    silent: z.boolean().optional(),
-    scheduledFor: z.string().datetime().optional(),
+    silent: z.boolean().nullable().optional(),
+    scheduledFor: z.string().datetime().nullable().optional(),
   })
   .strict();
 
