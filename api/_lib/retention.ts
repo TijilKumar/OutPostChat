@@ -261,6 +261,12 @@ export async function purgeExpiredData(force = false): Promise<{
     });
   }
 
+  for (const [path, res] of db.reserved_uploads.entries()) {
+    if (res.expires_at <= nowMs || expiredUserIds.has(res.user_id)) {
+      db.reserved_uploads.delete(path);
+    }
+  }
+
   globalRetention.__lastPurgeStats = {
     purgedMessages,
     purgedConversations,

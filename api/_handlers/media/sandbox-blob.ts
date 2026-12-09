@@ -19,7 +19,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const [conversationId, uploaderId] = storagePath.split('/');
   const db = getSandboxDb();
   const conv = db.conversations.find((c) => c.id === conversationId);
-  if (!conv || (conv.participant_a !== auth.user.id && conv.participant_b !== auth.user.id)) {
+  const isDmParticipant =
+    conv && (conv.participant_a === auth.user.id || conv.participant_b === auth.user.id);
+  const isGrpMember = db.group_members.some(
+    (gm) => gm.group_id === conversationId && gm.user_id === auth.user.id
+  );
+  if (!isDmParticipant && !isGrpMember) {
     return res.status(404).json({ error: 'Not found' });
   }
 
@@ -41,8 +46,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     } else {
       buf = new Uint8Array(0);
     }
-    if (buf.byteLength > 26_214_400) {
-      return res.status(413).json({ error: 'Payload exceeds 25 MiB limit' });
+    if (buf.byteLength === 0 || buf.byteLength > 26_214_400) {
+      return res.status(413).json({ error: 'Payload exceeds 25 MiB limit or is empty' });
+    }
+    const reservation = db.reserved_uploads.get(storagePath);
+    if (reservation && buf.byteLength > reservation.size_bytes) {
+      return res.status(413).json({ error: 'Uploaded media exceeds reserved size quota' });
     }
     db.blobs.set(storagePath, buf);
     return res.status(200).json({ ok: true });

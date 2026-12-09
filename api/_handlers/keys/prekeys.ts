@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { checkRateLimit } from '../../_lib/ratelimit.js';
 import { authenticateRequest, verifyCsrfAndOrigin } from '../../_lib/security.js';
 import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from '../../_lib/supabase.js';
+import { checkPairBlockedSandbox, checkPairBlockedSupabase } from '../users/block.js';
 
 const uploadPrekeysSchema = z
   .object({
@@ -135,8 +136,51 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(400).json({ error: 'Invalid userId' });
     }
 
+    const [globalRl, pairRl] = await Promise.all([
+      checkRateLimit('prekey_get', auth.user.id),
+      checkRateLimit('prekey_pair', `${auth.user.id}:${userId}`),
+    ]);
+    if (!globalRl.success || !pairRl.success) {
+      return res.status(429).json({ error: 'Prekey fetch rate limit exceeded' });
+    }
+
     if (isSupabaseConfigured()) {
       const sb = getSupabaseAdmin();
+
+      if (userId !== auth.user.id) {
+        const { blockedByMe, blockedMe } = await checkPairBlockedSupabase(sb, auth.user.id, userId);
+        if (blockedByMe || blockedMe) {
+          return res.status(403).json({ error: 'Prekey access denied' });
+        }
+        const [a, b] = auth.user.id < userId ? [auth.user.id, userId] : [userId, auth.user.id];
+        const [{ data: sharedConv }, { data: myGroups }] = await Promise.all([
+          sb
+            .from('conversations')
+            .select('id')
+            .eq('participant_a', a)
+            .eq('participant_b', b)
+            .maybeSingle(),
+          sb.from('group_members').select('group_id').eq('user_id', auth.user.id),
+        ]);
+        let sharesGroup = false;
+        if (!sharedConv && myGroups && myGroups.length > 0) {
+          const { data: peerGroup } = await sb
+            .from('group_members')
+            .select('group_id')
+            .eq('user_id', userId)
+            .in(
+              'group_id',
+              myGroups.map((g) => g.group_id)
+            )
+            .limit(1)
+            .maybeSingle();
+          sharesGroup = Boolean(peerGroup);
+        }
+        if (!sharedConv && !sharesGroup) {
+          return res.status(403).json({ error: 'Start a conversation before requesting prekeys' });
+        }
+      }
+
       const { data: target } = await sb
         .from('users')
         .select(
@@ -189,6 +233,23 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     const db = getSandboxDb();
+    if (userId !== auth.user.id) {
+      const { blockedByMe, blockedMe } = checkPairBlockedSandbox(auth.user.id, userId);
+      if (blockedByMe || blockedMe) {
+        return res.status(403).json({ error: 'Prekey access denied' });
+      }
+      const [a, b] = auth.user.id < userId ? [auth.user.id, userId] : [userId, auth.user.id];
+      const sharedConv = db.conversations.some((c) => c.participant_a === a && c.participant_b === b);
+      const myGroupIds = new Set(
+        db.group_members.filter((m) => m.user_id === auth.user.id).map((m) => m.group_id)
+      );
+      const sharesGroup = db.group_members.some(
+        (m) => m.user_id === userId && myGroupIds.has(m.group_id)
+      );
+      if (!sharedConv && !sharesGroup) {
+        return res.status(403).json({ error: 'Start a conversation before requesting prekeys' });
+      }
+    }
     const target = db.users.find((u) => u.id === userId && !u.is_banned);
     if (!target) {
       return res.status(404).json({ error: 'User not found' });

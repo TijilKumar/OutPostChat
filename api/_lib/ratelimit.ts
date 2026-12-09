@@ -1,7 +1,14 @@
 import { Ratelimit } from '@upstash/ratelimit';
 import { Redis } from '@upstash/redis';
 
-type LimiterBucket = 'auth' | 'message' | 'upload' | 'search' | 'admin';
+type LimiterBucket =
+  | 'auth'
+  | 'message'
+  | 'upload'
+  | 'search'
+  | 'admin'
+  | 'prekey_get'
+  | 'prekey_pair';
 
 const LIMITS: Record<LimiterBucket, { max: number; windowSec: number }> = {
   auth: { max: 15, windowSec: 60 },
@@ -9,6 +16,8 @@ const LIMITS: Record<LimiterBucket, { max: number; windowSec: number }> = {
   upload: { max: 25, windowSec: 60 },
   search: { max: 40, windowSec: 60 },
   admin: { max: 30, windowSec: 60 },
+  prekey_get: { max: 25, windowSec: 60 },
+  prekey_pair: { max: 6, windowSec: 60 },
 };
 
 const globalRateState = globalThis as unknown as {
@@ -109,6 +118,109 @@ export async function checkRateLimit(
     remaining: cfg.max - timestamps.length,
     reset: now + cfg.windowSec * 1000,
   };
+}
+
+const UPLOAD_RESERVATION_TTL_MS = 15 * 60 * 1000;
+
+interface UploadReservationEntry {
+  storagePath: string;
+  sizeBytes: number;
+  expiresAt: number;
+}
+
+const globalQuotaState = globalThis as unknown as {
+  __pendingUploadQuotas?: Map<string, Map<string, UploadReservationEntry>>;
+};
+
+function getMemoryReservations(userId: string): Map<string, UploadReservationEntry> {
+  if (!globalQuotaState.__pendingUploadQuotas) {
+    globalQuotaState.__pendingUploadQuotas = new Map();
+  }
+  let userMap = globalQuotaState.__pendingUploadQuotas.get(userId);
+  if (!userMap) {
+    userMap = new Map();
+    globalQuotaState.__pendingUploadQuotas.set(userId, userMap);
+  }
+  const now = Date.now();
+  for (const [path, entry] of userMap.entries()) {
+    if (entry.expiresAt <= now) userMap.delete(path);
+  }
+  return userMap;
+}
+
+export async function reservePendingUploadQuota(
+  userId: string,
+  storagePath: string,
+  sizeBytes: number,
+  currentUsedBytes: number,
+  maxBytes: number
+): Promise<boolean> {
+  const now = Date.now();
+  const expiresAt = now + UPLOAD_RESERVATION_TTL_MS;
+  const redis =
+    globalRateState.__upstashRedis ??
+    (getUpstashLimiter('upload') ? globalRateState.__upstashRedis : undefined);
+
+  if (redis) {
+    try {
+      const hashKey = `outpost:upres:${userId}`;
+      const existing = (await redis.hgetall<Record<string, string>>(hashKey)) ?? {};
+      let pendingSum = 0;
+      const expiredFields: string[] = [];
+      for (const [p, raw] of Object.entries(existing)) {
+        try {
+          const parsed = JSON.parse(raw) as { sizeBytes?: number; expiresAt?: number };
+          if (parsed.expiresAt && parsed.expiresAt > now) {
+            pendingSum += Number(parsed.sizeBytes ?? 0);
+          } else {
+            expiredFields.push(p);
+          }
+        } catch {
+          expiredFields.push(p);
+        }
+      }
+      if (expiredFields.length > 0) {
+        await redis.hdel(hashKey, ...expiredFields);
+      }
+      if (currentUsedBytes + pendingSum + sizeBytes > maxBytes) {
+        return false;
+      }
+      await redis.hset(
+        hashKey,
+        { [storagePath]: JSON.stringify({ sizeBytes, expiresAt }) }
+      );
+      await redis.expire(hashKey, Math.ceil(UPLOAD_RESERVATION_TTL_MS / 1000));
+      return true;
+    } catch (err) {
+      console.warn('[quota] Upstash reservation fallback to memory:', err);
+    }
+  }
+
+  const userMap = getMemoryReservations(userId);
+  let pendingSum = 0;
+  for (const entry of userMap.values()) {
+    pendingSum += entry.sizeBytes;
+  }
+  if (currentUsedBytes + pendingSum + sizeBytes > maxBytes) {
+    return false;
+  }
+  userMap.set(storagePath, { storagePath, sizeBytes, expiresAt });
+  return true;
+}
+
+export async function releasePendingUploadQuota(
+  userId: string,
+  storagePath: string
+): Promise<void> {
+  const redis = globalRateState.__upstashRedis;
+  if (redis) {
+    try {
+      await redis.hdel(`outpost:upres:${userId}`, storagePath);
+    } catch {
+      // Ignore Redis cleanup failure
+    }
+  }
+  getMemoryReservations(userId).delete(storagePath);
 }
 
 export function getRateLimitTelemetry() {

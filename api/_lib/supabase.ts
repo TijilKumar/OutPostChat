@@ -208,6 +208,7 @@ export interface SandboxDb {
     created_at: string;
   }>;
   blobs: Map<string, Uint8Array>;
+  reserved_uploads: Map<string, { user_id: string; size_bytes: number; expires_at: number }>;
 }
 
 const globalForSandbox = globalThis as unknown as { __outpostSandboxDb?: SandboxDb };
@@ -242,6 +243,7 @@ export function getSandboxDb(): SandboxDb {
       group_messages: [],
       blocked_users: [],
       blobs: new Map(),
+      reserved_uploads: new Map(),
     };
   }
   return globalForSandbox.__outpostSandboxDb;

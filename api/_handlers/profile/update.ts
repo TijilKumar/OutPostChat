@@ -1,5 +1,6 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { z } from 'zod';
+import { checkRateLimit } from '../../_lib/ratelimit.js';
 import { authenticateRequest, verifyCsrfAndOrigin } from '../../_lib/security.js';
 import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from '../../_lib/supabase.js';
 
@@ -30,6 +31,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const auth = await authenticateRequest(req);
   if (!auth) {
     return res.status(401).json({ error: 'Unauthorized' });
+  }
+
+  const rl = await checkRateLimit('upload', `profile:${auth.user.id}`);
+  if (!rl.success) {
+    return res.status(429).json({ error: 'Profile update rate limit exceeded' });
   }
 
   const parsed = updateProfileSchema.safeParse(req.body);

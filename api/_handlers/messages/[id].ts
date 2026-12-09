@@ -1,5 +1,6 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { z } from 'zod';
+import { checkRateLimit } from '../../_lib/ratelimit.js';
 import { authenticateRequest, verifyCsrfAndOrigin } from '../../_lib/security.js';
 import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from '../../_lib/supabase.js';
 
@@ -42,6 +43,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   if (req.method === 'PATCH') {
+    const rl = await checkRateLimit('message', `patch:${auth.user.id}`);
+    if (!rl.success) {
+      return res.status(429).json({ error: 'Rate limit exceeded' });
+    }
     const parsed = patchMessageSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: 'Invalid update payload' });

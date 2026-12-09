@@ -30,6 +30,8 @@ import pushSubscribeHandler from '../_handlers/push/subscribe.js';
 import pushVapidHandler from '../_handlers/push/vapid-key.js';
 import tenorAssetHandler from '../_handlers/media/tenor-asset.js';
 import tenorSearchHandler from '../_handlers/media/tenor.js';
+import uploadUrlHandler from '../_handlers/media/upload-url.js';
+import sandboxBlobHandler from '../_handlers/media/sandbox-blob.js';
 
 function createMockReqRes(opts: {
   method: string;
@@ -1665,5 +1667,151 @@ describe('API Hardening, Zero-IDOR, Immutable Username & Blaze 404 Guard', () =>
     expect(sweep.purgedInactiveUsers).toBe(1);
     expect(db.users.some((u) => u.id === outsider.userId)).toBe(false);
     expect(db.users.some((u) => u.id === owner.userId)).toBe(true);
+  });
+
+  it('prevents prekey exhaustion/IDOR, reserves upload storage quota, and ignores spoofed mediaSizeBytes', async () => {
+    const mkUser = async (username: string, ip: string, dev: string) => {
+      const s = createMockReqRes({
+        method: 'POST',
+        headers: { 'x-forwarded-for': ip, 'x-outpost-device': dev },
+        body: {
+          username,
+          displayName: username,
+          ...SAMPLE_SRP,
+          identityPublicKey: 'b'.repeat(44),
+          signingPublicKey: 'c'.repeat(44),
+          encryptedPrivateKeys: '{"v":1,"alg":"argon2id-aes256gcm"}',
+          keySalt: 'd'.repeat(24),
+        },
+      });
+      await signupHandler(s.req, s.res);
+      expect(s.getResult().statusCode).toBe(201);
+      return {
+        cookies: extractCookies(s.getResult().outHeaders),
+        userId: (s.getResult().jsonBody as { user: { id: string } }).user.id,
+      };
+    };
+
+    const alice = await mkUser('pk_alice', '10.99.1.1', 'sec-dev-1111111111');
+    const stranger = await mkUser('pk_stranger', '10.99.1.2', 'sec-dev-2222222222');
+
+    // Stranger with no conversation cannot probe/drain Alice's prekeys -> 403
+    const probeReq = createMockReqRes({
+      method: 'GET',
+      cookies: stranger.cookies,
+      query: { userId: alice.userId },
+    });
+    await prekeysHandler(probeReq.req, probeReq.res);
+    expect(probeReq.getResult().statusCode).toBe(403);
+
+    // Per-pair prekey GET rate limit blocks rapid exhaustion (>6/min -> 429)
+    const convReq = createMockReqRes({
+      method: 'POST',
+      cookies: alice.cookies,
+      headers: { 'x-outpost-csrf': alice.cookies.outpost_csrf },
+      body: { peerUsername: 'pk_stranger' },
+    });
+    await conversationsHandler(convReq.req, convReq.res);
+    const convId = (convReq.getResult().jsonBody as { conversation: { id: string } }).conversation.id;
+
+    let got429 = false;
+    for (let i = 0; i < 8; i++) {
+      const r = createMockReqRes({
+        method: 'GET',
+        cookies: stranger.cookies,
+        query: { userId: alice.userId },
+      });
+      await prekeysHandler(r.req, r.res);
+      if (r.getResult().statusCode === 429) {
+        got429 = true;
+        break;
+      }
+    }
+    expect(got429).toBe(true);
+
+    // Upload URL reserves pending quota so parallel upload-url calls cannot bypass 250 MB limit
+    for (let i = 0; i < 10; i++) {
+      const upReq = createMockReqRes({
+        method: 'POST',
+        cookies: stranger.cookies,
+        headers: { 'x-outpost-csrf': stranger.cookies.outpost_csrf },
+        body: { conversationId: convId, sizeBytes: 25 * 1024 * 1024 },
+      });
+      await uploadUrlHandler(upReq.req, upReq.res);
+      expect(upReq.getResult().statusCode).toBe(200);
+    }
+    const overQuotaReq = createMockReqRes({
+      method: 'POST',
+      cookies: stranger.cookies,
+      headers: { 'x-outpost-csrf': stranger.cookies.outpost_csrf },
+      body: { conversationId: convId, sizeBytes: 1024 },
+    });
+    await uploadUrlHandler(overQuotaReq.req, overQuotaReq.res);
+    expect(overQuotaReq.getResult().statusCode).toBe(413);
+
+    // Sending a message pointing to an unuploaded blob returns 400
+    const ghostMediaPath = `${convId}/${alice.userId}/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.enc`;
+    const ghostMsg = createMockReqRes({
+      method: 'POST',
+      cookies: alice.cookies,
+      headers: { 'x-outpost-csrf': alice.cookies.outpost_csrf },
+      body: {
+        conversationId: convId,
+        clientMsgId: 'ghost-media-1',
+        ciphertext: 'cipher1234',
+        iv: 'iv12345678901234',
+        aad: `${convId}:${alice.userId}:ghost-media-1`,
+        signature: 's'.repeat(64),
+        mediaStoragePath: ghostMediaPath,
+        mediaSizeBytes: 1,
+      },
+    });
+    await messagesHandler(ghostMsg.req, ghostMsg.res);
+    expect(ghostMsg.getResult().statusCode).toBe(400);
+
+    // Real upload + spoofed mediaSizeBytes: server records exact uploaded blob byteLength
+    const realUp = createMockReqRes({
+      method: 'POST',
+      cookies: alice.cookies,
+      headers: { 'x-outpost-csrf': alice.cookies.outpost_csrf },
+      body: { conversationId: convId, sizeBytes: 2048 },
+    });
+    await uploadUrlHandler(realUp.req, realUp.res);
+    expect(realUp.getResult().statusCode).toBe(200);
+    const { storagePath } = realUp.getResult().jsonBody as { storagePath: string };
+
+    const rawBlob = Buffer.alloc(1024, 7).toString('base64');
+    const putBlob = createMockReqRes({
+      method: 'PUT',
+      cookies: alice.cookies,
+      headers: { 'x-outpost-csrf': alice.cookies.outpost_csrf },
+      query: { path: storagePath },
+      body: rawBlob,
+    });
+    await sandboxBlobHandler(putBlob.req, putBlob.res);
+    expect(putBlob.getResult().statusCode).toBe(200);
+
+    const realMsg = createMockReqRes({
+      method: 'POST',
+      cookies: alice.cookies,
+      headers: { 'x-outpost-csrf': alice.cookies.outpost_csrf },
+      body: {
+        conversationId: convId,
+        clientMsgId: 'spoof-size-1',
+        ciphertext: 'cipher1234',
+        iv: 'iv12345678901234',
+        aad: `${convId}:${alice.userId}:spoof-size-1`,
+        signature: 's'.repeat(64),
+        mediaStoragePath: storagePath,
+        mediaSizeBytes: 1, // Client lies and sends 1 byte instead of 1024
+      },
+    });
+    await messagesHandler(realMsg.req, realMsg.res);
+    expect(realMsg.getResult().statusCode).toBe(201);
+    const savedMsg = (realMsg.getResult().jsonBody as { message: { mediaSizeBytes: number } })
+      .message;
+    expect(savedMsg.mediaSizeBytes).toBe(1024);
+    const aliceRow = getSandboxDb().users.find((u) => u.id === alice.userId)!;
+    expect(aliceRow.storage_bytes_used).toBe(1024);
   });
 });

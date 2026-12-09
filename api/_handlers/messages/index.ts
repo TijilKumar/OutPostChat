@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { z } from 'zod';
-import { checkRateLimit } from '../../_lib/ratelimit.js';
+import { checkRateLimit, releasePendingUploadQuota } from '../../_lib/ratelimit.js';
 import { sendPrivacySafePush } from '../../_lib/push.js';
 import { computeMessageExpiry, purgeExpiredData } from '../../_lib/retention.js';
 import { authenticateRequest, verifyCsrfAndOrigin } from '../../_lib/security.js';
@@ -231,10 +231,34 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     const msgId = crypto.randomUUID();
     const now = new Date();
-    const mediaBytes = body.mediaSizeBytes ?? 0;
+    let mediaBytes = 0;
 
     if (isSupabaseConfigured()) {
       const sb = getSupabaseAdmin();
+      if (body.mediaStoragePath) {
+        const parts = body.mediaStoragePath.split('/');
+        const folder = `${parts[0]}/${parts[1]}`;
+        const fileName = parts[2];
+        const { data: listed, error: listErr } = await sb.storage
+          .from('encrypted-media')
+          .list(folder, { search: fileName });
+        const matched = !listErr ? (listed ?? []).find((f) => f.name === fileName) : undefined;
+        if (!matched) {
+          return res.status(400).json({ error: 'Uploaded encrypted media not found in storage' });
+        }
+        const rawMetaSize = (matched.metadata as { size?: number } | null)?.size;
+        mediaBytes = Math.max(1, Number(rawMetaSize ?? body.mediaSizeBytes ?? 1));
+        if (mediaBytes > 26_214_400) {
+          await sb.storage.from('encrypted-media').remove([body.mediaStoragePath]);
+          await releasePendingUploadQuota(auth.user.id, body.mediaStoragePath);
+          return res.status(413).json({ error: 'Uploaded media exceeds 25 MiB limit' });
+        }
+        if (auth.user.storageBytesUsed + mediaBytes > 250 * 1024 * 1024) {
+          return res.status(413).json({ error: 'Storage quota exceeded' });
+        }
+        await releasePendingUploadQuota(auth.user.id, body.mediaStoragePath);
+      }
+
       const { data: conv } = await sb
         .from('conversations')
         .select('id, participant_a, participant_b, disappearing_seconds')
@@ -407,6 +431,25 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     // Sandbox
     const db = getSandboxDb();
+    if (body.mediaStoragePath) {
+      const uploadedBlob = db.blobs.get(body.mediaStoragePath);
+      if (!uploadedBlob) {
+        return res.status(400).json({ error: 'Uploaded encrypted media not found in storage' });
+      }
+      mediaBytes = uploadedBlob.byteLength;
+      if (mediaBytes > 26_214_400) {
+        db.blobs.delete(body.mediaStoragePath);
+        db.reserved_uploads.delete(body.mediaStoragePath);
+        await releasePendingUploadQuota(auth.user.id, body.mediaStoragePath);
+        return res.status(413).json({ error: 'Uploaded media exceeds 25 MiB limit' });
+      }
+      if (auth.user.storageBytesUsed + mediaBytes > 250 * 1024 * 1024) {
+        return res.status(413).json({ error: 'Storage quota exceeded' });
+      }
+      db.reserved_uploads.delete(body.mediaStoragePath);
+      await releasePendingUploadQuota(auth.user.id, body.mediaStoragePath);
+    }
+
     const conv = db.conversations.find((c) => c.id === body.conversationId);
     if (!conv || (conv.participant_a !== auth.user.id && conv.participant_b !== auth.user.id)) {
       const grp = db.groups.find((g) => g.id === body.conversationId);

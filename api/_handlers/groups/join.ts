@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { z } from 'zod';
+import { checkRateLimit } from '../../_lib/ratelimit.js';
 import { authenticateRequest, verifyCsrfAndOrigin } from '../../_lib/security.js';
 import { getSandboxDb, getSupabaseAdmin, isSupabaseConfigured } from '../../_lib/supabase.js';
 
@@ -15,6 +16,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const auth = await authenticateRequest(req);
   if (!auth) {
     return res.status(401).json({ error: 'Unauthorized' });
+  }
+
+  const rl = await checkRateLimit('search', `groupjoin:${auth.user.id}`);
+  if (!rl.success) {
+    return res.status(429).json({ error: 'Too many invite requests' });
   }
 
   if (req.method === 'GET') {
@@ -123,6 +129,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         myKey = existing.encrypted_group_key;
         myKeySender = existing.key_sender_id;
       } else {
+        const { count: memCount } = await sb
+          .from('group_members')
+          .select('id', { count: 'exact', head: true })
+          .eq('group_id', grp.id);
+        if ((memCount ?? 0) >= 100) {
+          return res.status(400).json({ error: 'Group member limit reached (100)' });
+        }
         const { error: insErr } = await sb.from('group_members').insert({
           group_id: grp.id,
           user_id: auth.user.id,
@@ -206,6 +219,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       (m) => m.group_id === grp.id && m.user_id === auth.user.id
     );
     if (!existing) {
+      const memCount = db.group_members.filter((m) => m.group_id === grp.id).length;
+      if (memCount >= 100) {
+        return res.status(400).json({ error: 'Group member limit reached (100)' });
+      }
       existing = {
         id: crypto.randomUUID(),
         group_id: grp.id,

@@ -51,7 +51,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   try {
-    const upstream = await fetch(parsed.toString());
+    const upstream = await fetch(parsed.toString(), { redirect: 'error' });
     if (!upstream.ok) {
       return res.status(404).json({ error: 'Asset not found' });
     }
@@ -64,7 +64,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(413).json({ error: 'Asset too large' });
     }
     res.setHeader('Content-Type', contentType);
-    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('Cache-Control', 'private, max-age=86400');
     return res.status(200).send(buf);
   } catch {
     return res.status(502).json({ error: 'Proxy fetch failed' });

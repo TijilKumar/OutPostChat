@@ -35,13 +35,23 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   if (isSupabaseConfigured()) {
     const sb = getSupabaseAdmin();
-    const { data: conv } = await sb
-      .from('conversations')
-      .select('participant_a, participant_b')
-      .eq('id', conversationId)
-      .maybeSingle();
+    const [{ data: conv }, { data: groupMember }] = await Promise.all([
+      sb
+        .from('conversations')
+        .select('participant_a, participant_b')
+        .eq('id', conversationId)
+        .maybeSingle(),
+      sb
+        .from('group_members')
+        .select('id')
+        .eq('group_id', conversationId)
+        .eq('user_id', auth.user.id)
+        .maybeSingle(),
+    ]);
 
-    if (!conv || (conv.participant_a !== auth.user.id && conv.participant_b !== auth.user.id)) {
+    const isDmParticipant =
+      conv && (conv.participant_a === auth.user.id || conv.participant_b === auth.user.id);
+    if (!isDmParticipant && !groupMember) {
       return res.status(404).json({ error: 'Not found' });
     }
 
@@ -58,7 +68,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   const db = getSandboxDb();
   const conv = db.conversations.find((c) => c.id === conversationId);
-  if (!conv || (conv.participant_a !== auth.user.id && conv.participant_b !== auth.user.id)) {
+  const isDmParticipant =
+    conv && (conv.participant_a === auth.user.id || conv.participant_b === auth.user.id);
+  const isGrpMember = db.group_members.some(
+    (gm) => gm.group_id === conversationId && gm.user_id === auth.user.id
+  );
+  if (!isDmParticipant && !isGrpMember) {
     return res.status(404).json({ error: 'Not found' });
   }
   return res.status(200).json({
