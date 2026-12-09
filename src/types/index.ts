@@ -132,7 +132,16 @@ export interface ConversationSummary {
 
 export type ThemeMode = 'dark' | 'light';
 
-export type WallpaperStyle = 'outpost-grid' | 'telegram-doodles' | 'obsidian-clean' | 'arctic-slate';
+export type WallpaperStyle =
+  | 'outpost-grid'
+  | 'telegram-doodles'
+  | 'obsidian-clean'
+  | 'arctic-slate'
+  | 'aurora-borealis'
+  | 'sunset-dusk'
+  | 'sakura-mist'
+  | 'cyber-topo'
+  | 'lavender-haze';
 
 export interface PrivacySettings {
   blurOnWindowLeave: boolean;

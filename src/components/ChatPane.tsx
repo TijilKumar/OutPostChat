@@ -1327,7 +1327,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   <span className="text-[15.5px] font-semibold truncate leading-snug">
                     {conversation.peer.displayName}
                   </span>
-                  {!conversation.isGroup && <VerifiedBadge user={conversation.peer} />}
+                  <VerifiedBadge user={conversation.peer} />
                   {!conversation.isBot && !conversation.isGroup && (
                     <span
                       onClick={(e) => {

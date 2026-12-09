@@ -58,7 +58,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       .from('users')
       .update(updates)
       .eq('id', auth.user.id)
-      .select('id, username, display_name, bio, avatar_url, role, identity_public_key, signing_public_key, last_seen_at')
+      .select('*')
       .single();
 
     if (error || !data) {
@@ -72,6 +72,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         bio: data.bio,
         avatarUrl: data.avatar_url,
         role: data.role,
+        isVerified:
+          Boolean((data as { is_verified?: boolean }).is_verified) ||
+          data.username === 'blaze' ||
+          data.role === 'SUPER_ADMIN',
         identityPublicKey: data.identity_public_key,
         signingPublicKey: data.signing_public_key,
         lastSeenAt: data.last_seen_at,
@@ -95,6 +99,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       bio: user.bio,
       avatarUrl: user.avatar_url,
       role: user.role,
+      isVerified: Boolean(user.is_verified) || user.username === 'blaze' || user.role === 'SUPER_ADMIN',
       identityPublicKey: user.identity_public_key,
       signingPublicKey: user.signing_public_key,
       lastSeenAt: user.last_seen_at,

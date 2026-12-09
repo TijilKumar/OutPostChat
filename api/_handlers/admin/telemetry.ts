@@ -37,13 +37,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (isSupabaseConfigured()) {
     const sb = getSupabaseAdmin();
 
-    const [usersRes, activeSessRes, msgCountRes, settingsRes, bansRes, auditRes] =
+    const [usersRes, activeSessRes, msgCountRes, settingsRes, bansRes, auditRes, groupsRes] =
       await Promise.all([
         sb
           .from('users')
-          .select(
-            'id, username, display_name, role, is_banned, ban_reason, storage_bytes_used, last_seen_at, created_at'
-          )
+          .select('*')
           .order('created_at', { ascending: false })
           .limit(100),
         sb
@@ -63,12 +61,21 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           .select('*')
           .order('created_at', { ascending: false })
           .limit(50),
+        sb
+          .from('groups')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .limit(100),
       ]);
 
     const allUsers = usersRes.data ?? [];
     const filteredUsers = search
       ? allUsers.filter((u) => u.username.includes(search))
       : allUsers;
+    const allGroups = groupsRes.error ? [] : groupsRes.data ?? [];
+    const filteredGroups = search
+      ? allGroups.filter((g) => String(g.username ?? '').includes(search))
+      : allGroups;
 
     const totalStorageBytes = allUsers.reduce(
       (acc, u) => acc + Number(u.storage_bytes_used ?? 0),
@@ -96,10 +103,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         displayName: u.display_name,
         role: u.role,
         isBanned: u.is_banned,
+        isVerified: Boolean((u as { is_verified?: boolean }).is_verified),
         banReason: u.ban_reason,
         storageBytesUsed: Number(u.storage_bytes_used ?? 0),
         lastSeenAt: u.last_seen_at,
         createdAt: u.created_at,
+      })),
+      groups: filteredGroups.map((g) => ({
+        id: g.id,
+        username: g.username,
+        name: g.name,
+        isVerified: Boolean((g as { is_verified?: boolean }).is_verified),
+        createdAt: g.created_at,
       })),
       bans: (bansRes.data ?? []).map((b) => ({
         id: b.id,
@@ -149,10 +164,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       displayName: u.display_name,
       role: u.role,
       isBanned: u.is_banned,
+      isVerified: Boolean(u.is_verified),
       banReason: u.ban_reason,
       storageBytesUsed: u.storage_bytes_used,
       lastSeenAt: u.last_seen_at,
       createdAt: u.created_at,
+    })),
+    groups: (search ? db.groups.filter((g) => g.username.includes(search)) : db.groups).map((g) => ({
+      id: g.id,
+      username: g.username,
+      name: g.name,
+      isVerified: Boolean(g.is_verified),
+      createdAt: g.created_at,
     })),
     bans: db.banned_identifiers.map((b) => ({
       id: b.id,

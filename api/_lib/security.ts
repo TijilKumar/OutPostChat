@@ -602,6 +602,7 @@ export interface AuthenticatedContext {
     encryptedPrivateKeys: string;
     keySalt: string;
     isBanned: boolean;
+    isVerified?: boolean;
     storageBytesUsed: number;
     lastSeenAt: string;
     createdAt: string;
@@ -641,13 +642,25 @@ export async function authenticateRequest(
       return null;
     }
 
-    const { data: user } = await sb
+    const primaryUserRes = await sb
       .from('users')
       .select(
-        'id, username, display_name, bio, avatar_url, role, identity_public_key, signing_public_key, encrypted_private_keys, key_salt, is_banned, storage_bytes_used, last_seen_at, created_at'
+        'id, username, display_name, bio, avatar_url, role, identity_public_key, signing_public_key, encrypted_private_keys, key_salt, is_banned, is_verified, storage_bytes_used, last_seen_at, created_at'
       )
       .eq('id', session.user_id)
       .maybeSingle();
+
+    let user = primaryUserRes.data as (typeof primaryUserRes.data & { is_verified?: boolean }) | null;
+    if (primaryUserRes.error) {
+      const fallbackUserRes = await sb
+        .from('users')
+        .select(
+          'id, username, display_name, bio, avatar_url, role, identity_public_key, signing_public_key, encrypted_private_keys, key_salt, is_banned, storage_bytes_used, last_seen_at, created_at'
+        )
+        .eq('id', session.user_id)
+        .maybeSingle();
+      user = fallbackUserRes.data ? { ...fallbackUserRes.data, is_verified: false } : null;
+    }
 
     if (!user || user.is_banned) return null;
 
@@ -673,6 +686,7 @@ export async function authenticateRequest(
         encryptedPrivateKeys: user.encrypted_private_keys,
         keySalt: user.key_salt,
         isBanned: user.is_banned,
+        isVerified: Boolean(user.is_verified) || user.username === 'blaze' || user.role === 'SUPER_ADMIN',
         storageBytesUsed: Number(user.storage_bytes_used ?? 0),
         lastSeenAt: user.last_seen_at,
         createdAt: user.created_at,
@@ -710,6 +724,7 @@ export async function authenticateRequest(
       encryptedPrivateKeys: user.encrypted_private_keys,
       keySalt: user.key_salt,
       isBanned: user.is_banned,
+      isVerified: Boolean(user.is_verified) || user.username === 'blaze' || user.role === 'SUPER_ADMIN',
       storageBytesUsed: user.storage_bytes_used,
       lastSeenAt: user.last_seen_at,
       createdAt: user.created_at,

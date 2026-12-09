@@ -56,6 +56,7 @@ export interface SandboxDb {
     key_salt: string;
     is_banned: boolean;
     ban_reason: string | null;
+    is_verified?: boolean;
     storage_bytes_used: number;
     last_seen_at: string;
     created_at: string;
@@ -170,6 +171,7 @@ export interface SandboxDb {
     avatar_url: string | null;
     owner_id: string;
     invite_token?: string | null;
+    is_verified?: boolean;
     disappearing_seconds: number;
     last_message_at: string;
     created_at: string;

@@ -72,6 +72,18 @@ const adminActionSchema = z.discriminatedUnion('action', [
     reauthSrp: reauthSrpSchema,
     totpCode: z.string().optional(),
   }),
+  z.object({
+    action: z.literal('set_verified_badge'),
+    targetUsername: z
+      .string()
+      .trim()
+      .toLowerCase()
+      .transform((v) => v.replace(/^@/, ''))
+      .pipe(z.string().regex(/^[a-z0-9_]{3,24}$/, 'Invalid @username')),
+    verified: z.boolean(),
+    reauthSrp: reauthSrpSchema,
+    totpCode: z.string().optional(),
+  }),
 ]);
 
 async function verifyBlazeSrpReauth(reauthSrp: z.infer<typeof reauthSrpSchema>): Promise<boolean> {
@@ -236,6 +248,42 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         });
       }
       metadata.textLength = body.text.length;
+    } else if (body.action === 'set_verified_badge') {
+      targetUsername = body.targetUsername;
+      if (targetUsername === 'blaze' || targetUsername === 'outpostchat') {
+        return res.status(400).json({ error: 'Official @blaze and @outpostchat badges are permanent' });
+      }
+      const [{ data: uMatch }, { data: gMatch }] = await Promise.all([
+        sb.from('users').select('id, username').eq('username', targetUsername).maybeSingle(),
+        sb.from('groups').select('id, username').eq('username', targetUsername).maybeSingle(),
+      ]);
+      if (uMatch) {
+        const { error: uErr } = await sb
+          .from('users')
+          .update({ is_verified: body.verified })
+          .eq('id', uMatch.id);
+        if (uErr) {
+          return res.status(503).json({
+            error: 'Run the Section 17 Supabase SQL migration (is_verified column) first.',
+          });
+        }
+        metadata.targetType = 'user';
+        metadata.verified = body.verified;
+      } else if (gMatch) {
+        const { error: gErr } = await sb
+          .from('groups')
+          .update({ is_verified: body.verified })
+          .eq('id', gMatch.id);
+        if (gErr) {
+          return res.status(503).json({
+            error: 'Run the Section 17 Supabase SQL migration (is_verified column) first.',
+          });
+        }
+        metadata.targetType = 'group';
+        metadata.verified = body.verified;
+      } else {
+        return res.status(404).json({ error: `No user or group found for @${targetUsername}` });
+      }
     }
 
     await sb.from('admin_audit_logs').insert({
@@ -343,6 +391,24 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       });
     }
     metadata.textLength = body.text.length;
+  } else if (body.action === 'set_verified_badge') {
+    targetUsername = body.targetUsername;
+    if (targetUsername === 'blaze' || targetUsername === 'outpostchat') {
+      return res.status(400).json({ error: 'Official @blaze and @outpostchat badges are permanent' });
+    }
+    const uMatch = db.users.find((u) => u.username === targetUsername);
+    const gMatch = db.groups.find((g) => g.username === targetUsername);
+    if (uMatch) {
+      uMatch.is_verified = body.verified;
+      metadata.targetType = 'user';
+      metadata.verified = body.verified;
+    } else if (gMatch) {
+      gMatch.is_verified = body.verified;
+      metadata.targetType = 'group';
+      metadata.verified = body.verified;
+    } else {
+      return res.status(404).json({ error: `No user or group found for @${targetUsername}` });
+    }
   }
 
   db.admin_audit_logs.push({

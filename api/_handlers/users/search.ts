@@ -30,14 +30,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const [usersRes, groupsRes] = await Promise.all([
       sb
         .from('users')
-        .select('id, username, display_name, bio, avatar_url, role, identity_public_key, signing_public_key, last_seen_at')
+        .select('*')
         .ilike('username', `${escapedPrefix}%`)
         .eq('is_banned', false)
         .neq('id', auth.user.id)
         .limit(15),
       sb
         .from('groups')
-        .select('id, username, name, bio, avatar_url')
+        .select('*')
         .ilike('username', `${escapedPrefix}%`)
         .limit(8),
     ]);
@@ -67,7 +67,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         displayName: u.display_name,
         bio: u.bio,
         avatarUrl: u.avatar_url,
-        isVerified: u.username === 'blaze' || u.role === 'SUPER_ADMIN',
+        isVerified:
+          Boolean((u as { is_verified?: boolean }).is_verified) ||
+          u.username === 'blaze' ||
+          u.role === 'SUPER_ADMIN',
         identityPublicKey: u.identity_public_key,
         signingPublicKey: u.signing_public_key,
         lastSeenAt: u.last_seen_at,
@@ -78,6 +81,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         name: g.name,
         bio: g.bio,
         avatarUrl: g.avatar_url,
+        isVerified: Boolean((g as { is_verified?: boolean }).is_verified),
         isMember: memberGroupSet.has(g.id),
       })),
     });
@@ -95,7 +99,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       displayName: u.display_name,
       bio: u.bio,
       avatarUrl: u.avatar_url,
-      isVerified: u.username === 'blaze' || u.role === 'SUPER_ADMIN',
+      isVerified: Boolean(u.is_verified) || u.username === 'blaze' || u.role === 'SUPER_ADMIN',
       identityPublicKey: u.identity_public_key,
       signingPublicKey: u.signing_public_key,
       lastSeenAt: u.last_seen_at,
@@ -110,6 +114,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       name: g.name,
       bio: g.bio,
       avatarUrl: g.avatar_url,
+      isVerified: Boolean(g.is_verified),
       isMember: db.group_members.some((m) => m.group_id === g.id && m.user_id === auth.user.id),
     }));
 

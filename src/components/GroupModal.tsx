@@ -611,7 +611,8 @@ export const EditGroupModal: React.FC<{
         <div className="flex items-center justify-between">
           <h3 className="text-base font-bold flex items-center gap-2">
             <Users className="w-4 h-4 text-[var(--tg-accent)]" />
-            {isAdmin ? 'Manage Group' : 'Group Info'}
+            <span>{isAdmin ? 'Manage Group' : 'Group Info'}</span>
+            <VerifiedBadge user={conversation.peer} />
           </h3>
           <button
             type="button"

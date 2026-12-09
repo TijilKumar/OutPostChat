@@ -237,6 +237,11 @@ export const PrivacySettingsModal: React.FC<{ onClose: () => void }> = ({ onClos
     { id: 'outpost-grid', label: 'OutPost Grid' },
     { id: 'obsidian-clean', label: 'Midnight Clean' },
     { id: 'arctic-slate', label: 'Arctic Gradient' },
+    { id: 'aurora-borealis', label: 'Aurora Veil' },
+    { id: 'sunset-dusk', label: 'Velvet Dusk' },
+    { id: 'sakura-mist', label: 'Sakura Mist' },
+    { id: 'cyber-topo', label: 'Topographic Matrix' },
+    { id: 'lavender-haze', label: 'Lavender Haze' },
   ];
 
   return (

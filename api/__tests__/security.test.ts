@@ -1814,4 +1814,101 @@ describe('API Hardening, Zero-IDOR, Immutable Username & Blaze 404 Guard', () =>
     const aliceRow = getSandboxDb().users.find((u) => u.id === alice.userId)!;
     expect(aliceRow.storage_bytes_used).toBe(1024);
   });
+
+  it('allows blaze admin to grant/revoke Blue Tick verification on users and groups while returning 404 for non-blaze', async () => {
+    const enroll = await createSrpEnrollment('bt_user', 'BlueTickPass99!');
+    const uSignup = createMockReqRes({
+      method: 'POST',
+      headers: { 'x-forwarded-for': '10.77.1.1', 'x-outpost-device': 'bt-dev-1111111111' },
+      body: {
+        username: 'bt_user',
+        displayName: 'Blue Tick User',
+        srpSalt: enroll.srpSalt,
+        srpVerifier: enroll.srpVerifier,
+        identityPublicKey: 'b'.repeat(44),
+        signingPublicKey: 'c'.repeat(44),
+        encryptedPrivateKeys: '{"v":1,"alg":"argon2id-aes256gcm"}',
+        keySalt: 'd'.repeat(24),
+      },
+    });
+    await signupHandler(uSignup.req, uSignup.res);
+    expect(uSignup.getResult().statusCode).toBe(201);
+    const uCookies = extractCookies(uSignup.getResult().outHeaders);
+    const uId = (uSignup.getResult().jsonBody as { user: { id: string } }).user.id;
+
+    // Create a group by bt_user
+    const gCreate = createMockReqRes({
+      method: 'POST',
+      cookies: uCookies,
+      headers: { 'x-outpost-csrf': uCookies.outpost_csrf },
+      body: {
+        name: 'Verified Guild',
+        username: 'verified_guild',
+        members: [{ userId: uId, encryptedGroupKey: 'v1gk:wrapped' }],
+      },
+    });
+    await groupsHandler(gCreate.req, gCreate.res);
+    expect(gCreate.getResult().statusCode).toBe(201);
+
+    // Non-blaze cannot invoke set_verified_badge -> 404
+    const nonBlazeTry = createMockReqRes({
+      method: 'POST',
+      cookies: uCookies,
+      headers: { 'x-outpost-csrf': uCookies.outpost_csrf },
+      body: {
+        action: 'set_verified_badge',
+        targetUsername: 'bt_user',
+        verified: true,
+        reauthSrp: { A: 'a'.repeat(768), M1: 'b'.repeat(64), srpSessionToken: 'x'.repeat(50) },
+      },
+    });
+    await adminActionHandler(nonBlazeTry.req, nonBlazeTry.res);
+    expect(nonBlazeTry.getResult().statusCode).toBe(404);
+
+    // Blaze logs in and verifies both @bt_user and @verified_guild
+    const loginSrp = await runSrpHandshake('blaze', 'BlazeSuperStrongPassword99!');
+    const blazeLogin = createMockReqRes({
+      method: 'POST',
+      body: {
+        username: 'blaze',
+        A: loginSrp.A,
+        M1: loginSrp.M1,
+        srpSessionToken: loginSrp.srpSessionToken,
+      },
+    });
+    await loginHandler(blazeLogin.req, blazeLogin.res);
+    const blazeCookies = extractCookies(blazeLogin.getResult().outHeaders);
+
+    const srp1 = await runSrpHandshake('blaze', 'BlazeSuperStrongPassword99!');
+    const grantUser = createMockReqRes({
+      method: 'POST',
+      cookies: blazeCookies,
+      headers: { 'x-outpost-csrf': blazeCookies.outpost_csrf },
+      body: {
+        action: 'set_verified_badge',
+        targetUsername: '@bt_user',
+        verified: true,
+        reauthSrp: { A: srp1.A, M1: srp1.M1, srpSessionToken: srp1.srpSessionToken },
+      },
+    });
+    await adminActionHandler(grantUser.req, grantUser.res);
+    expect(grantUser.getResult().statusCode).toBe(200);
+    expect(getSandboxDb().users.find((u) => u.username === 'bt_user')?.is_verified).toBe(true);
+
+    const srp2 = await runSrpHandshake('blaze', 'BlazeSuperStrongPassword99!');
+    const grantGroup = createMockReqRes({
+      method: 'POST',
+      cookies: blazeCookies,
+      headers: { 'x-outpost-csrf': blazeCookies.outpost_csrf },
+      body: {
+        action: 'set_verified_badge',
+        targetUsername: 'verified_guild',
+        verified: true,
+        reauthSrp: { A: srp2.A, M1: srp2.M1, srpSessionToken: srp2.srpSessionToken },
+      },
+    });
+    await adminActionHandler(grantGroup.req, grantGroup.res);
+    expect(grantGroup.getResult().statusCode).toBe(200);
+    expect(getSandboxDb().groups.find((g) => g.username === 'verified_guild')?.is_verified).toBe(true);
+  });
 });

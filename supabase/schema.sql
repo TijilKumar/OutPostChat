@@ -389,3 +389,12 @@ CREATE TABLE IF NOT EXISTS public.blocked_users (
 CREATE INDEX IF NOT EXISTS idx_blocked_users_blocker ON public.blocked_users (blocker_id);
 CREATE INDEX IF NOT EXISTS idx_blocked_users_blocked ON public.blocked_users (blocked_id);
 ALTER TABLE public.blocked_users ENABLE ROW LEVEL SECURITY;
+
+-- ------------------------------------------------------------------------------
+-- 17. Admin-Granted Blue Tick Verification (Users + Groups)
+-- ------------------------------------------------------------------------------
+ALTER TABLE public.users
+  ADD COLUMN IF NOT EXISTS is_verified BOOLEAN NOT NULL DEFAULT FALSE;
+
+ALTER TABLE public.groups
+  ADD COLUMN IF NOT EXISTS is_verified BOOLEAN NOT NULL DEFAULT FALSE;

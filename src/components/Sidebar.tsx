@@ -132,6 +132,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       name: string;
       bio?: string | null;
       avatarUrl?: string | null;
+      isVerified?: boolean;
       isMember: boolean;
     }>
   >([]);
@@ -201,6 +202,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             name: string;
             bio?: string | null;
             avatarUrl?: string | null;
+            isVerified?: boolean;
             isMember: boolean;
           }>;
         }>(`/api/users/search?q=${encodeURIComponent(q)}`);
@@ -698,6 +700,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     <div className="text-[15px] font-semibold truncate flex items-center gap-1.5">
                       <Users className="w-3.5 h-3.5 text-[var(--tg-accent)] shrink-0" />
                       <span className="truncate">{g.name}</span>
+                      <VerifiedBadge user={{ username: g.username, isVerified: g.isVerified }} />
                     </div>
                     <div className="text-xs text-[var(--tg-muted)] truncate">
                       @{g.username} • {g.isMember ? 'Joined' : 'Private E2EE Group'}
@@ -900,7 +903,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           />
                         )}
                         <span className="truncate">{conv.peer.displayName}</span>
-                        {!conv.isGroup && isVerifiedAccount(conv.peer) ? (
+                        {isVerifiedAccount(conv.peer) ? (
                           <VerifiedBadge user={conv.peer} inverted={isSelected} />
                         ) : !conv.isGroup ? (
                           <Lock

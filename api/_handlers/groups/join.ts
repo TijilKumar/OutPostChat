@@ -158,7 +158,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         userIds.length > 0
           ? await sb
               .from('users')
-              .select('id, username, display_name, bio, avatar_url, role, identity_public_key, signing_public_key, last_seen_at')
+              .select('*')
               .in('id', userIds)
           : { data: [] };
       const uMap = new Map((users ?? []).map((u) => [u.id, u]));
@@ -172,7 +172,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             displayName: u.display_name,
             bio: u.bio,
             avatarUrl: u.avatar_url,
-            isVerified: u.username === 'blaze' || u.role === 'SUPER_ADMIN',
+            isVerified:
+              Boolean((u as { is_verified?: boolean }).is_verified) ||
+              u.username === 'blaze' ||
+              u.role === 'SUPER_ADMIN',
             identityPublicKey: u.identity_public_key,
             signingPublicKey: u.signing_public_key,
             lastSeenAt: u.last_seen_at,
@@ -197,6 +200,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             displayName: grp.name,
             bio: grp.bio,
             avatarUrl: grp.avatar_url,
+            isVerified: Boolean((grp as { is_verified?: boolean }).is_verified),
             identityPublicKey: '',
             signingPublicKey: '',
             lastSeenAt: grp.last_message_at,
@@ -246,7 +250,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           displayName: u.display_name,
           bio: u.bio,
           avatarUrl: u.avatar_url,
-          isVerified: u.username === 'blaze' || u.role === 'SUPER_ADMIN',
+          isVerified: Boolean(u.is_verified) || u.username === 'blaze' || u.role === 'SUPER_ADMIN',
           identityPublicKey: u.identity_public_key,
           signingPublicKey: u.signing_public_key,
           lastSeenAt: u.last_seen_at,
@@ -271,6 +275,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           displayName: grp.name,
           bio: grp.bio,
           avatarUrl: grp.avatar_url,
+          isVerified: Boolean(grp.is_verified),
           identityPublicKey: '',
           signingPublicKey: '',
           lastSeenAt: grp.last_message_at,

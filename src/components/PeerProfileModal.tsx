@@ -24,7 +24,7 @@ import { useAppStore } from '../store/useAppStore';
 import type { ChatMessage, ConversationSummary, PublicUser } from '../types';
 import { Avatar } from './Avatar';
 import { renderSafeText } from './MessageBubble';
-import { isVerifiedAccount, VerifiedBadge } from './VerifiedBadge';
+import { isOfficialAccount, isVerifiedAccount, VerifiedBadge } from './VerifiedBadge';
 
 export interface PeerInfoProps {
   conversation: ConversationSummary;
@@ -244,9 +244,15 @@ export const PeerInfoBody: React.FC<PeerInfoProps> = ({
               <span className="text-[var(--tg-muted)]">{formatLastSeen(peer.lastSeenAt)}</span>
             )}
             {verified && !conversation.isBot && (
-              <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-500 dark:text-amber-400 border border-amber-500/25 text-[10px] font-semibold">
-                Verified Admin
-              </span>
+              isOfficialAccount(peer) ? (
+                <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-500 dark:text-amber-400 border border-amber-500/25 text-[10px] font-semibold">
+                  Verified Admin
+                </span>
+              ) : (
+                <span className="px-2 py-0.5 rounded-full bg-[#4EA4F6]/15 text-[#4EA4F6] border border-[#4EA4F6]/25 text-[10px] font-semibold">
+                  Verified
+                </span>
+              )
             )}
           </div>
         </div>

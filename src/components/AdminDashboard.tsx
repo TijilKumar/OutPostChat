@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   ArrowLeft,
+  BadgeCheck,
   Ban,
   Cpu,
   Database,
@@ -17,6 +18,7 @@ import {
 import { apiFetch } from '../lib/api';
 import { prepareSrpProof } from '../lib/srp';
 import { useAppStore } from '../store/useAppStore';
+import { VerifiedBadge } from './VerifiedBadge';
 
 interface AdminTelemetryResponse {
   telemetry: {
@@ -56,9 +58,17 @@ interface AdminTelemetryResponse {
     displayName: string;
     role: string;
     isBanned: boolean;
+    isVerified?: boolean;
     banReason: string | null;
     storageBytesUsed: number;
     lastSeenAt: string;
+    createdAt: string;
+  }>;
+  groups?: Array<{
+    id: string;
+    username: string;
+    name: string;
+    isVerified?: boolean;
     createdAt: string;
   }>;
   bans: Array<{
@@ -93,6 +103,7 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
   const [search, setSearch] = useState('');
   const [bannerDraft, setBannerDraft] = useState('');
   const [botAnnouncementDraft, setBotAnnouncementDraft] = useState('');
+  const [badgeUsernameInput, setBadgeUsernameInput] = useState('');
   const [ipHashInput, setIpHashInput] = useState('');
 
   // Re-auth modal state for sensitive admin actions
@@ -164,6 +175,7 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
       setReauthPassword('');
       setTotpCode('');
       setBotAnnouncementDraft('');
+      setBadgeUsernameInput('');
       await loadTelemetry();
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Admin action failed', 'danger');
@@ -391,11 +403,59 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
                 </div>
               </div>
 
-              {/* IP Hash Ban Control */}
+              {/* IP Hash Ban Control & Blue Tick Verification */}
               <div className="p-5 rounded-2xl bg-[var(--tg-sidebar)] border border-[var(--tg-border)] space-y-4">
+                <div className="space-y-3 pb-4 border-b border-[var(--tg-border)]">
+                  <h2 className="text-sm font-bold flex items-center gap-2">
+                    <BadgeCheck className="w-4 h-4 text-[#4EA4F6]" />
+                    Blue Tick Verification (Users &amp; Groups)
+                  </h2>
+                  <p className="text-[11px] text-[var(--tg-muted)]">
+                    Enter any user or group <span className="font-mono text-[var(--tg-accent)]">@username</span> to grant or revoke the verified blue tick badge.
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <input
+                      type="text"
+                      value={badgeUsernameInput}
+                      onChange={(e) => setBadgeUsernameInput(e.target.value)}
+                      placeholder="@username or @group_handle..."
+                      maxLength={25}
+                      className="flex-1 min-w-[160px] px-3 py-2 rounded-xl bg-[var(--tg-surface)] border border-[var(--tg-border)] text-xs focus:outline-none focus:border-[#4EA4F6]"
+                    />
+                    <button
+                      type="button"
+                      disabled={badgeUsernameInput.trim().replace(/^@/, '').length < 3}
+                      onClick={() => {
+                        const clean = badgeUsernameInput.trim().toLowerCase().replace(/^@/, '');
+                        setPendingAction({
+                          label: `Grant Blue Tick to @${clean}`,
+                          payload: { action: 'set_verified_badge', targetUsername: clean, verified: true },
+                        });
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-[#3390EC] hover:bg-[#2481DD] text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
+                    >
+                      Give Blue Tick
+                    </button>
+                    <button
+                      type="button"
+                      disabled={badgeUsernameInput.trim().replace(/^@/, '').length < 3}
+                      onClick={() => {
+                        const clean = badgeUsernameInput.trim().toLowerCase().replace(/^@/, '');
+                        setPendingAction({
+                          label: `Remove Blue Tick from @${clean}`,
+                          payload: { action: 'set_verified_badge', targetUsername: clean, verified: false },
+                        });
+                      }}
+                      className="px-3 py-2 rounded-xl bg-[var(--tg-surface)] hover:bg-rose-500/20 text-rose-400 text-xs font-semibold disabled:opacity-40 cursor-pointer"
+                    >
+                      Revoke
+                    </button>
+                  </div>
+                </div>
+
                 <h2 className="text-sm font-bold flex items-center gap-2">
                   <Ban className="w-4 h-4 text-rose-400" />
-                  Abuse & IP Hash Ban List
+                  Abuse &amp; IP Hash Ban List
                 </h2>
                 <div className="flex gap-2">
                   <input
@@ -488,12 +548,21 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
                     {data.users.map((u) => (
                       <tr key={u.id}>
                         <td className="py-2.5 pr-3 font-medium">
-                          @{u.username}{' '}
-                          {u.role === 'SUPER_ADMIN' && (
-                            <span className="ml-1 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px]">
-                              SUPER_ADMIN
-                            </span>
-                          )}
+                          <span className="inline-flex items-center gap-1">
+                            <span>@{u.username}</span>
+                            <VerifiedBadge
+                              user={{
+                                username: u.username,
+                                role: u.role === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : 'USER',
+                                isVerified: u.isVerified,
+                              }}
+                            />
+                            {u.role === 'SUPER_ADMIN' && (
+                              <span className="ml-1 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px]">
+                                SUPER_ADMIN
+                              </span>
+                            )}
+                          </span>
                         </td>
                         <td className="py-2.5 pr-3 text-[var(--tg-muted)]">
                           {new Date(u.createdAt).toLocaleDateString()}
@@ -524,6 +593,30 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
                               type="button"
                               onClick={() =>
                                 setPendingAction({
+                                  label: u.isVerified
+                                    ? `Remove Blue Tick from @${u.username}`
+                                    : `Give Blue Tick to @${u.username}`,
+                                  payload: {
+                                    action: 'set_verified_badge',
+                                    targetUsername: u.username,
+                                    verified: !u.isVerified,
+                                  },
+                                })
+                              }
+                              className={`px-2.5 py-1 rounded-lg cursor-pointer ${
+                                u.isVerified
+                                  ? 'bg-[#3390EC]/20 text-sky-300'
+                                  : 'bg-[var(--tg-surface)] hover:bg-[#3390EC]/20 text-sky-400'
+                              }`}
+                            >
+                              {u.isVerified ? 'Unverify' : 'Blue Tick'}
+                            </button>
+                          )}
+                          {u.username !== 'blaze' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPendingAction({
                                   label: u.isBanned ? `Unban @${u.username}` : `Ban @${u.username}`,
                                   payload: {
                                     action: u.isBanned ? 'unban_user' : 'ban_user',
@@ -547,6 +640,52 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
                   </tbody>
                 </table>
               </div>
+
+              {(data.groups?.length ?? 0) > 0 && (
+                <div className="pt-4 border-t border-[var(--tg-border)] space-y-2">
+                  <h3 className="text-xs font-bold text-[var(--tg-muted)] uppercase tracking-wider">
+                    Encrypted Groups ({data.groups!.length})
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {data.groups!.map((g) => (
+                      <div
+                        key={g.id}
+                        className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--tg-surface)] text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold truncate flex items-center gap-1">
+                            <span className="truncate">{g.name}</span>
+                            <VerifiedBadge user={{ username: g.username, isVerified: g.isVerified }} />
+                          </div>
+                          <div className="text-[10px] text-[var(--tg-muted)] truncate">@{g.username}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPendingAction({
+                              label: g.isVerified
+                                ? `Remove Blue Tick from group @${g.username}`
+                                : `Give Blue Tick to group @${g.username}`,
+                              payload: {
+                                action: 'set_verified_badge',
+                                targetUsername: g.username,
+                                verified: !g.isVerified,
+                              },
+                            })
+                          }
+                          className={`px-2.5 py-1 rounded-lg cursor-pointer shrink-0 ${
+                            g.isVerified
+                              ? 'bg-[#3390EC]/20 text-sky-300'
+                              : 'bg-[var(--tg-sidebar)] hover:bg-[#3390EC]/20 text-sky-400'
+                          }`}
+                        >
+                          {g.isVerified ? 'Unverify' : 'Blue Tick'}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Immutable Audit Log */}
