@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { triggerHaptic } from '../lib/haptics';
 import { useAppStore } from '../store/useAppStore';
 import type { ActiveCallInfo, PublicUser } from '../types';
 import { Avatar } from './Avatar';
@@ -143,7 +144,10 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={onToggleMute}
+              onClick={() => {
+                triggerHaptic('selection');
+                onToggleMute();
+              }}
               className={`p-2 rounded-full transition cursor-pointer ${
                 call.isMuted ? 'bg-white text-slate-900' : 'bg-white/10 hover:bg-white/20'
               }`}
@@ -161,7 +165,10 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
             </button>
             <button
               type="button"
-              onClick={onEndOrDecline}
+              onClick={() => {
+                triggerHaptic('medium');
+                onEndOrDecline();
+              }}
               className="p-2 rounded-full bg-rose-600 hover:bg-rose-500 transition cursor-pointer"
               aria-label="End call"
             >
@@ -281,8 +288,14 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
                       <span className="absolute -inset-3 rounded-full border border-sky-400/20 animate-pulse" />
                     </>
                   )}
-                  {call.state === 'connected' && !call.isMuted && (
-                    <span className="absolute -inset-2 rounded-full border-2 border-emerald-400/40 animate-pulse" />
+                  {call.state === 'connected' && (
+                    <span
+                      style={{
+                        transform: `scale(${1 + Math.min(0.28, Math.max(remoteLevel, call.isMuted ? 0 : micLevel) / 140)})`,
+                        opacity: Math.max(remoteLevel, call.isMuted ? 0 : micLevel) > 6 ? 0.65 : 0.25,
+                      }}
+                      className="absolute -inset-2 rounded-full border-2 border-emerald-400/50 transition-transform duration-100 pointer-events-none"
+                    />
                   )}
                   <Avatar
                     username={call.peer.username}

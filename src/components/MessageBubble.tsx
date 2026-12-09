@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { apiFetch, fetchEncryptedMediaBytes } from '../lib/api';
 import { decryptMediaBytes } from '../lib/crypto';
+import { triggerHaptic } from '../lib/haptics';
 import { REACTION_EMOJIS } from '../lib/stickers';
 import { useAppStore } from '../store/useAppStore';
 import type { ChatMessage } from '../types';
@@ -241,6 +242,7 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
   const openedByLongPressAtRef = useRef<number>(0);
+  const swipeHapticFiredRef = useRef<boolean>(false);
   const [swipeX, setSwipeX] = useState(0);
   const isBotMsg = message.senderId === 'outpostchat-bot';
 
@@ -638,9 +640,11 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
         if (isBotMsg) return;
         const t = e.touches[0];
         touchStartRef.current = { x: t.clientX, y: t.clientY };
+        swipeHapticFiredRef.current = false;
         if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
         longPressTimerRef.current = window.setTimeout(() => {
           openedByLongPressAtRef.current = Date.now();
+          triggerHaptic('medium');
           openContextMenuSmart(true);
         }, 380);
       }}
@@ -656,7 +660,12 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
           }
         }
         if (dx > 12 && dx > dy * 1.4) {
-          setSwipeX(Math.min(60, dx));
+          const clamped = Math.min(60, dx);
+          if (clamped > 42 && !swipeHapticFiredRef.current) {
+            swipeHapticFiredRef.current = true;
+            triggerHaptic('light');
+          }
+          setSwipeX(clamped);
         }
       }}
       onTouchEnd={() => {
@@ -668,6 +677,7 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
           onReply(message);
         }
         touchStartRef.current = null;
+        swipeHapticFiredRef.current = false;
         setSwipeX(0);
       }}
       onClick={() => {
@@ -764,6 +774,7 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
                       key={em}
                       type="button"
                       onClick={() => {
+                        triggerHaptic('selection');
                         onReact(message, em);
                         setMenuOpen(false);
                       }}

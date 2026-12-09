@@ -146,7 +146,7 @@ export const AuthScreen: React.FC = () => {
         <motion.div
           initial={{ opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
-          className="w-full max-w-[400px] rounded-[24px] bg-[var(--tg-sidebar)] border border-[var(--tg-border)] shadow-[0_20px_60px_rgba(0,0,0,0.28)] p-6 sm:p-8"
+          className="w-full max-w-[400px] rounded-[26px] bg-[var(--tg-sidebar)] border border-[var(--tg-border)] tg-elevated-card p-6 sm:p-8"
         >
           <div className="flex flex-col items-center text-center mb-6">
             <div className="w-16 h-16 rounded-full bg-[#3390EC]/15 p-1 mb-4">
@@ -225,10 +225,11 @@ export const AuthScreen: React.FC = () => {
         {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
       </button>
 
-      {/* Telegram Top Accent Strip on Desktop */}
-      <div className="hidden sm:block fixed top-0 inset-x-0 h-56 bg-[#517DA2] dark:bg-[#17212B] pointer-events-none" />
+      {/* Ambient Radial Security Spotlight */}
+      <div className="fixed inset-0 bg-[radial-gradient(ellipse_at_50%_-10%,rgba(75,163,250,0.20),transparent_58%)] pointer-events-none" />
+      <div className="hidden sm:block fixed top-0 inset-x-0 h-52 bg-gradient-to-b from-[#3D6D9B]/20 dark:from-[#4BA3FA]/8 to-transparent pointer-events-none" />
 
-      <div className="relative z-10 w-full max-w-[410px]">
+      <div className="relative z-10 w-full max-w-[416px]">
         {systemState.broadcastBanner && (
           <div className="mb-3 px-4 py-2.5 rounded-2xl bg-[var(--tg-sidebar)] border border-[var(--tg-accent)]/30 text-[var(--tg-accent)] text-xs text-center font-medium shadow">
             {systemState.broadcastBanner}
@@ -245,7 +246,7 @@ export const AuthScreen: React.FC = () => {
           initial={{ opacity: 0, y: 14 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-          className="w-full rounded-[24px] bg-[var(--tg-sidebar)] border border-[var(--tg-border)] shadow-[0_18px_55px_rgba(0,0,0,0.22)] dark:shadow-[0_24px_70px_rgba(0,0,0,0.5)] p-6 sm:p-8"
+          className="w-full rounded-[26px] bg-[var(--tg-sidebar)]/95 backdrop-blur-xl border border-[var(--tg-border)] tg-elevated-card p-6 sm:p-8"
         >
           <div className="flex flex-col items-center text-center mb-6">
             <div className="relative mb-4">

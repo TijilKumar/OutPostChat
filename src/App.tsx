@@ -16,6 +16,11 @@ import {
   useScreenPrivacy,
 } from './hooks/useScreenPrivacy';
 import { apiFetch } from './lib/api';
+import {
+  notifyAndroidAppReady,
+  syncAndroidSystemBars,
+  triggerHaptic,
+} from './lib/haptics';
 import { verifyOrPinPeerKey } from './lib/keyPinning';
 import {
   decryptBatchForConversation,
@@ -123,14 +128,22 @@ export function App() {
     activeCall,
   } = useRealtimeAndCalls();
 
-  // Sync theme class & mobile status bar theme-color on change
+  // Sync theme class, mobile status bar theme-color & Android native system bars
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', theme === 'dark');
+    const isDark = theme === 'dark';
+    document.documentElement.classList.toggle('dark', isDark);
+    syncAndroidSystemBars(isDark);
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) {
-      meta.setAttribute('content', theme === 'dark' ? '#17212B' : '#517DA2');
+      meta.setAttribute('content', isDark ? '#0B1118' : '#FFFFFF');
     }
   }, [theme]);
+
+  useEffect(() => {
+    if (authChecked) {
+      notifyAndroidAppReady();
+    }
+  }, [authChecked]);
 
   // Handle /admin URL route check (404 for non-blaze)
   useEffect(() => {
@@ -593,6 +606,7 @@ export function App() {
   }
 
   const handleSelectConversation = (convId: string) => {
+    triggerHaptic('selection');
     setActiveConversationId(convId);
     setIsMobileChatOpen(true);
   };
@@ -608,15 +622,15 @@ export function App() {
       )}
 
       {isMobile ? (
-        /* Mobile Single-Pane Slide Layout (pure compositor-thread CSS translate3d) */
+        /* Mobile Single-Pane Slide Layout (pure compositor-thread CSS translate3d + parallax) */
         <div className="relative flex-1 h-full min-h-0 w-full overflow-hidden">
           <div
             style={{
               transform:
                 isMobileChatOpen && activeConversation
-                  ? 'translate3d(-24%, 0, 0)'
-                  : 'translate3d(0, 0, 0)',
-              opacity: isMobileChatOpen && activeConversation ? 0.55 : 1,
+                  ? 'translate3d(-22%, 0, 0) scale(0.985)'
+                  : 'translate3d(0, 0, 0) scale(1)',
+              opacity: isMobileChatOpen && activeConversation ? 0.52 : 1,
             }}
             className="tg-mobile-pane absolute inset-0 w-full h-full flex flex-col overflow-hidden"
           >

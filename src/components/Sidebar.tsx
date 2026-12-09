@@ -33,6 +33,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { triggerHaptic } from '../lib/haptics';
 import {
   isPushSupported,
   registerServiceWorkerAndPush,
@@ -137,7 +138,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
   const [joinLinkTarget, setJoinLinkTarget] = useState<{ token: string; rawKey: string | null } | null>(null);
   const [searching, setSearching] = useState(false);
-  const [folderTab, setFolderTab] = useState<'all' | 'unread' | 'pinned'>('all');
+  const [folderTab, setFolderTab] = useState<'all' | 'unread' | 'groups' | 'pinned'>('all');
   const [pushDismissed, setPushDismissed] = useState(false);
   const [contextMenu, setContextMenu] = useState<{
     conv: ConversationSummary;
@@ -279,6 +280,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const sortedConversations = [...conversations]
     .filter((c) => {
       if (folderTab === 'unread') return c.unreadCount > 0;
+      if (folderTab === 'groups') return Boolean(c.isGroup);
       if (folderTab === 'pinned') return Boolean(pinnedConvIds[c.id] || c.isPinned);
       return true;
     })
@@ -299,6 +301,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     : [];
 
   const totalUnread = conversations.reduce((acc, c) => acc + (c.unreadCount > 0 ? 1 : 0), 0);
+  const groupCount = conversations.filter((c) => c.isGroup).length;
   const pinnedCount = conversations.filter((c) => pinnedConvIds[c.id] || c.isPinned).length;
   const isBlaze = user?.username === 'blaze' && user?.role === 'SUPER_ADMIN';
 
@@ -372,15 +375,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </kbd>
           )}
         </div>
+
+        <button
+          type="button"
+          onClick={() => setCreateGroupOpen(true)}
+          title="New Encrypted Group"
+          aria-label="New Encrypted Group"
+          className="w-9 h-9 rounded-full hover:bg-[var(--tg-surface)] text-[var(--tg-muted)] hover:text-[var(--tg-accent)] flex items-center justify-center transition cursor-pointer shrink-0"
+        >
+          <Users className="w-[18px] h-[18px]" />
+        </button>
       </div>
 
       {/* Desktop Folder Tabs Strip */}
       {!searchQuery && (
-        <div className="hidden md:flex px-3 items-center gap-1 border-b border-[var(--tg-border)] bg-[var(--tg-header-desktop)] shrink-0">
+        <div className="hidden md:flex px-3 items-center gap-0.5 border-b border-[var(--tg-border)] bg-[var(--tg-header-desktop)] shrink-0 overflow-x-auto no-scrollbar">
           {([
-            { id: 'all', label: 'All Chats', count: 0 },
+            { id: 'all', label: 'All', count: 0 },
             { id: 'unread', label: 'Unread', count: totalUnread },
-            { id: 'pinned', label: 'Pinned', count: pinnedCount > 1 ? pinnedCount : 0 },
+            { id: 'groups', label: 'Groups', count: groupCount },
+            { id: 'pinned', label: 'Pinned', count: pinnedCount > 0 ? pinnedCount : 0 },
           ] as const).map((tab) => {
             const active = folderTab === tab.id;
             return (
@@ -388,7 +402,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 key={tab.id}
                 type="button"
                 onClick={() => setFolderTab(tab.id)}
-                className={`relative px-2.5 py-2.5 text-[13px] font-semibold transition cursor-pointer flex items-center gap-1.5 ${
+                className={`relative px-2.5 py-2.5 text-[13px] font-semibold transition cursor-pointer flex items-center gap-1.5 shrink-0 ${
                   active
                     ? 'text-[var(--tg-accent)]'
                     : 'text-[var(--tg-muted)] hover:text-[var(--tg-text)]'
@@ -502,6 +516,46 @@ export const Sidebar: React.FC<SidebarProps> = ({
             )}
           </div>
         </div>
+
+        {/* Mobile Pill Filter Strip */}
+        {!mobileSearchOpen && !searchQuery && (
+          <div className="px-3.5 pb-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            {([
+              { id: 'all', label: 'All Chats', count: 0 },
+              { id: 'unread', label: 'Unread', count: totalUnread },
+              { id: 'groups', label: 'Groups', count: groupCount },
+              { id: 'pinned', label: 'Pinned', count: pinnedCount },
+            ] as const).map((tab) => {
+              const active = folderTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('selection');
+                    setFolderTab(tab.id);
+                  }}
+                  className={`px-3 py-1 rounded-full text-[12px] font-semibold flex items-center gap-1.5 transition shrink-0 cursor-pointer ${
+                    active
+                      ? 'bg-[var(--tg-accent)] text-white shadow-[0_2px_10px_rgba(75,163,250,0.28)]'
+                      : 'bg-[var(--tg-sidebar)]/80 text-[var(--tg-muted)] border border-[var(--tg-border)]'
+                  }`}
+                >
+                  <span>{tab.label}</span>
+                  {tab.count > 0 && (
+                    <span
+                      className={`px-1.5 min-w-[16px] h-4 rounded-full text-[10px] font-bold flex items-center justify-center tabular-nums ${
+                        active ? 'bg-white/25 text-white' : 'bg-[var(--tg-surface)] text-[var(--tg-muted)]'
+                      }`}
+                    >
+                      {tab.count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Push Notification Opt-in Strip */}
@@ -800,8 +854,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   }}
                   onTouchStart={() => {
                     longPressTimerRef.current = window.setTimeout(() => {
+                      triggerHaptic('medium');
                       setMobileSheetConv(conv);
-                    }, 480);
+                    }, 460);
                   }}
                   onTouchEnd={() => {
                     if (longPressTimerRef.current) {
@@ -815,9 +870,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       longPressTimerRef.current = null;
                     }
                   }}
-                  className={`group relative flex items-center gap-3 px-3.5 py-2.5 md:mx-2 md:my-0.5 md:px-2.5 md:py-2 md:rounded-[13px] cursor-pointer transition-all duration-150 active:scale-[0.985] ${
+                  className={`group relative flex items-center gap-3 px-3.5 py-2.5 md:mx-2 md:my-0.5 md:px-2.5 md:py-2 md:rounded-[14px] cursor-pointer transition-all duration-150 active:scale-[0.985] ${
                     isSelected
-                      ? 'md:bg-[var(--tg-active-row)] md:text-[var(--tg-active-row-text)] md:shadow-[0_4px_14px_rgba(51,144,236,0.22)] bg-[var(--tg-surface)]'
+                      ? 'md:bg-gradient-to-r md:from-[#2F88E8] md:to-[#2474CE] md:text-[var(--tg-active-row-text)] md:shadow-[0_6px_18px_rgba(47,136,232,0.28)] bg-[var(--tg-surface)]'
                       : 'hover:bg-[var(--tg-surface-hover)] active:bg-[var(--tg-surface)]'
                   }`}
                 >
@@ -981,13 +1036,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* Floating Action Button (Positioned above bottom pill on Mobile) */}
       {!isSearching && (
         <motion.button
-          whileTap={{ scale: 0.92 }}
+          whileTap={{ scale: 0.9 }}
           whileHover={{ scale: 1.05 }}
           type="button"
-          onClick={openSearchMode}
+          onClick={() => {
+            triggerHaptic('selection');
+            openSearchMode();
+          }}
           aria-label="New encrypted message"
           title="New encrypted chat (Ctrl+K)"
-          className="absolute bottom-[90px] right-4 md:bottom-5 md:right-5 z-20 w-[52px] h-[52px] md:w-12 md:h-12 rounded-full bg-[var(--tg-accent)] hover:bg-[var(--tg-accent-hover)] text-white shadow-[0_6px_22px_rgba(51,144,236,0.45)] flex items-center justify-center transition-colors cursor-pointer"
+          className="absolute bottom-[calc(86px+env(safe-area-inset-bottom))] right-4 md:bottom-5 md:right-5 z-20 w-[54px] h-[54px] md:w-12 md:h-12 rounded-full bg-gradient-to-tr from-[#267CE0] to-[#4CA6FB] hover:brightness-110 text-white shadow-[0_8px_24px_rgba(47,136,232,0.45)] flex items-center justify-center transition-all cursor-pointer ring-1 ring-white/15"
         >
           <MessageSquarePlus className="w-[22px] h-[22px] md:hidden" />
           <Edit3 className="hidden md:block w-5 h-5" />
@@ -998,17 +1056,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {!isSearching && (
         <nav
           aria-label="Primary navigation"
-          className="md:hidden absolute bottom-3 left-3 right-3 z-20 h-[62px] rounded-[28px] tg-glass border border-[var(--tg-border)] shadow-[0_12px_36px_rgba(0,0,0,0.45)] flex items-center justify-around px-1.5"
+          className="md:hidden absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-3 right-3 z-20 h-[62px] rounded-[28px] tg-glass border border-[var(--tg-border)] shadow-[0_14px_38px_rgba(0,0,0,0.45)] flex items-center justify-around px-1.5"
         >
           <button
             type="button"
-            onClick={() => setFolderTab('all')}
+            onClick={() => {
+              triggerHaptic('selection');
+              setFolderTab('all');
+            }}
             className={`relative flex-1 h-[48px] rounded-[22px] flex flex-col items-center justify-center gap-0.5 transition active:scale-95 cursor-pointer ${
-              folderTab === 'all'
-                ? 'bg-[var(--tg-accent)]/16 text-[var(--tg-accent)]'
+              folderTab !== 'groups'
+                ? 'text-[var(--tg-accent)]'
                 : 'text-[var(--tg-muted)]'
             }`}
           >
+            {folderTab !== 'groups' && (
+              <motion.span
+                layoutId="tgMobileNavPill"
+                transition={{ type: 'spring', stiffness: 440, damping: 32 }}
+                className="absolute inset-0 rounded-[22px] bg-[var(--tg-accent)]/15 -z-10"
+              />
+            )}
             <div className="relative">
               <MessageCircle className="w-[21px] h-[21px]" />
               {totalUnread > 0 && (
@@ -1022,7 +1090,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
           <button
             type="button"
-            onClick={() => onOpenPrivacy()}
+            onClick={() => {
+              triggerHaptic('selection');
+              onOpenPrivacy();
+            }}
             className="flex-1 h-[48px] rounded-[22px] flex flex-col items-center justify-center gap-0.5 text-[var(--tg-muted)] active:scale-95 active:bg-[var(--tg-surface)] transition cursor-pointer"
           >
             <ShieldCheck className="w-[21px] h-[21px]" />
@@ -1031,16 +1102,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
           <button
             type="button"
-            onClick={() => setDrawerOpen(true)}
+            onClick={() => {
+              triggerHaptic('selection');
+              setDrawerOpen(true);
+            }}
             className="flex-1 h-[48px] rounded-[22px] flex flex-col items-center justify-center gap-0.5 text-[var(--tg-muted)] active:scale-95 active:bg-[var(--tg-surface)] transition cursor-pointer"
           >
             <Settings className="w-[21px] h-[21px]" />
-            <span className="text-[11px] font-medium leading-none">Settings</span>
+            <span className="text-[11px] font-medium leading-none">Menu</span>
           </button>
 
           <button
             type="button"
-            onClick={() => onOpenProfile()}
+            onClick={() => {
+              triggerHaptic('selection');
+              onOpenProfile();
+            }}
             className="flex-1 h-[48px] rounded-[22px] flex flex-col items-center justify-center gap-0.5 text-[var(--tg-muted)] active:scale-95 active:bg-[var(--tg-surface)] transition cursor-pointer"
           >
             <div className="w-[22px] h-[22px] rounded-full overflow-hidden ring-1 ring-[var(--tg-border)] flex items-center justify-center bg-[var(--tg-accent)]/20 text-[var(--tg-accent)] text-[10px] font-bold">

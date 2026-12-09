@@ -12,7 +12,6 @@ import {
   Flame,
   Forward,
   Image as ImageIcon,
-  Lock,
   Mic,
   MoreVertical,
   PanelRight,
@@ -34,6 +33,7 @@ import { apiFetch } from '../lib/api';
 import {
   encryptMediaBytes,
 } from '../lib/crypto';
+import { triggerHaptic } from '../lib/haptics';
 import { isPeerKeyVerifiedLocally } from '../lib/keyPinning';
 import { encryptForConversation } from '../lib/messageCrypto';
 import { QUICK_EMOJIS } from '../lib/stickers';
@@ -156,7 +156,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
-  const composerInputRef = useRef<HTMLInputElement | null>(null);
+  const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const docInputRef = useRef<HTMLInputElement | null>(null);
   const typingTimeoutRef = useRef<number | null>(null);
@@ -462,6 +462,10 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     }
 
     setText('');
+    if (composerInputRef.current) {
+      composerInputRef.current.style.height = 'auto';
+    }
+    triggerHaptic('selection');
     broadcastToConv(conversation.id, {
       event: 'typing',
       senderId: user.id,
@@ -944,18 +948,39 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
   const wallpaperClass = `wallpaper-${wallpaper}`;
 
-  // Authentic Telegram Desktop Empty State (centered translucent pill over wallpaper)
+  // Elevated Telegram Desktop Empty State (Zero-Knowledge Welcome Card)
   if (!conversation) {
     return (
       <div className={`h-full w-full flex flex-col items-center justify-center p-6 text-center ${wallpaperClass}`}>
-        <div className="px-5 py-2 rounded-full bg-black/38 dark:bg-[#17212B]/90 text-white text-[13.5px] font-medium shadow-md">
-          Select a chat to start messaging
+        <div className="max-w-sm w-full rounded-[28px] tg-glass border border-[var(--tg-border)] tg-elevated-card px-6 py-7 flex flex-col items-center">
+          <div className="relative mb-4">
+            <img
+              src="/logo.png"
+              alt="OutPostChat"
+              className="w-16 h-16 rounded-2xl object-cover shadow-lg ring-1 ring-white/15"
+            />
+            <span className="absolute -bottom-1 -right-1 px-1.5 py-0.5 rounded-full bg-emerald-500 text-white text-[9px] font-bold tracking-wider shadow">
+              E2EE
+            </span>
+          </div>
+          <h2 className="text-[17px] font-bold tracking-tight text-[var(--tg-text)]">
+            Select a chat to start messaging
+          </h2>
+          <p className="text-[12.5px] text-[var(--tg-muted)] mt-1.5 leading-relaxed">
+            Zero-Knowledge X25519 + AES-256-GCM encryption. Keys never leave your device.
+          </p>
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5 text-[11px] text-[var(--tg-muted)]">
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--tg-surface)]/85 border border-[var(--tg-border)]">
+              <kbd className="font-mono text-[10px] text-[var(--tg-accent)]">Ctrl+K</kbd> Find user
+            </span>
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--tg-surface)]/85 border border-[var(--tg-border)]">
+              <kbd className="font-mono text-[10px] text-[var(--tg-accent)]">Ctrl+V</kbd> Paste image
+            </span>
+          </div>
+          <div className="mt-3 w-full">
+            <AppDownloadLinks variant="empty-chat" />
+          </div>
         </div>
-        <div className="mt-3 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-black/28 dark:bg-black/45 text-white/85 text-[11px]">
-          <Lock className="w-3 h-3" />
-          Zero-Knowledge E2EE • Press Ctrl+K to find @username
-        </div>
-        <AppDownloadLinks variant="empty-chat" />
       </div>
     );
   }
@@ -1725,8 +1750,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               whileTap={{ scale: 0.9 }}
               transition={{ type: 'spring', stiffness: 420, damping: 28 }}
               type="button"
-              onClick={() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })}
-              className="absolute right-4 bottom-20 z-20 w-10 h-10 rounded-full tg-glass border border-[var(--tg-border)] shadow-[0_8px_24px_rgba(0,0,0,0.28)] flex items-center justify-center text-[var(--tg-muted)] hover:text-[var(--tg-accent)] cursor-pointer transition-colors"
+              onClick={() => {
+                triggerHaptic('selection');
+                messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+              }}
+              className="absolute right-4 bottom-24 md:bottom-20 z-20 w-10 h-10 rounded-full tg-glass border border-[var(--tg-border)] shadow-[0_8px_24px_rgba(0,0,0,0.28)] flex items-center justify-center text-[var(--tg-muted)] hover:text-[var(--tg-accent)] cursor-pointer transition-colors"
               aria-label="Scroll to latest messages"
             >
               <ChevronDown className="w-5 h-5" />
@@ -1959,7 +1987,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   className="flex-1 min-w-0 flex items-end gap-2"
                 >
                   {/* Input Pill (Frosted Surface Pill on Mobile, Floating Tail on Desktop) */}
-                  <div className="relative flex-1 min-w-0 flex items-center gap-1 bg-[var(--tg-surface)]/88 backdrop-blur-lg border border-[var(--tg-border)] focus-within:border-[var(--tg-accent)]/50 rounded-[24px] px-1.5 py-0.5 md:border-0 md:bg-[var(--tg-sidebar)]/94 md:backdrop-blur-xl md:rounded-[22px] md:rounded-br-[4px] md:px-2 md:py-1 md:shadow-[0_4px_16px_rgba(0,0,0,0.18)] transition-colors">
+                  <div className="relative flex-1 min-w-0 flex items-end gap-1 bg-[var(--tg-surface)]/90 backdrop-blur-lg border border-[var(--tg-border)] focus-within:border-[var(--tg-accent)]/60 rounded-[24px] px-1.5 py-0.5 md:border md:border-[var(--tg-border)] md:bg-[var(--tg-sidebar)]/95 md:backdrop-blur-xl md:rounded-[22px] md:rounded-br-[4px] md:px-2 md:py-1 md:shadow-[0_6px_22px_rgba(0,0,0,0.2)] transition-colors">
                     {/* Desktop Composer Tail */}
                     <svg
                       viewBox="0 0 11 20"
@@ -1975,8 +2003,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
                     <button
                       type="button"
-                      onClick={() => setDrawerTab((t) => (t ? null : 'emoji'))}
-                      className={`p-2 rounded-full transition cursor-pointer shrink-0 ${
+                      onClick={() => {
+                        triggerHaptic('selection');
+                        setDrawerTab((t) => (t ? null : 'emoji'));
+                      }}
+                      className={`p-2 mb-0.5 rounded-full transition cursor-pointer shrink-0 ${
                         drawerTab
                           ? 'text-[var(--tg-accent)] bg-[var(--tg-accent)]/10'
                           : 'text-[var(--tg-muted)] hover:text-[var(--tg-accent)] hover:bg-[var(--tg-surface)]'
@@ -1986,12 +2017,22 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       <Smile className="w-[22px] h-[22px]" />
                     </button>
 
-                    <input
+                    <textarea
                       ref={composerInputRef}
-                      type="text"
+                      rows={1}
                       value={text}
                       onPaste={handlePasteMedia}
-                      onChange={(e) => handleTypingChange(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey && window.innerWidth >= 768) {
+                          e.preventDefault();
+                          void handleSendText();
+                        }
+                      }}
+                      onChange={(e) => {
+                        handleTypingChange(e.target.value);
+                        e.target.style.height = 'auto';
+                        e.target.style.height = `${Math.min(120, e.target.scrollHeight)}px`;
+                      }}
                       placeholder={
                         uploading
                           ? 'Encrypting & uploading...'
@@ -1999,7 +2040,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                           ? 'View-once message (burns 10s after read)...'
                           : 'Message'
                       }
-                      className="flex-1 min-w-0 bg-transparent text-[16px] md:text-[15px] py-2 px-1 focus:outline-none placeholder:text-[var(--tg-muted)]"
+                      className="flex-1 min-w-0 resize-none max-h-[120px] bg-transparent text-[16px] md:text-[14.5px] leading-snug py-2.5 px-1 focus:outline-none placeholder:text-[var(--tg-muted)] tg-scroll"
                     />
 
                     {viewOnce && (
@@ -2007,7 +2048,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                         type="button"
                         onClick={() => setViewOnce(false)}
                         title="Tap to turn off View-Once"
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-amber-500/15 text-amber-500 dark:text-amber-400 text-[10px] font-semibold shrink-0 cursor-pointer"
+                        className="mb-1.5 inline-flex items-center gap-1 px-2 py-1 rounded-full bg-amber-500/15 text-amber-500 dark:text-amber-400 text-[10px] font-semibold shrink-0 cursor-pointer"
                       >
                         <Flame className="w-3 h-3" /> 10s
                       </button>
@@ -2015,9 +2056,12 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
                     <button
                       type="button"
-                      onClick={() => setAttachOpen((v) => !v)}
+                      onClick={() => {
+                        triggerHaptic('selection');
+                        setAttachOpen((v) => !v);
+                      }}
                       disabled={uploading}
-                      className="p-2 rounded-full hover:bg-[var(--tg-surface)] text-[var(--tg-muted)] hover:text-[var(--tg-text)] transition cursor-pointer shrink-0"
+                      className="p-2 mb-0.5 rounded-full hover:bg-[var(--tg-surface)] text-[var(--tg-muted)] hover:text-[var(--tg-text)] transition cursor-pointer shrink-0"
                       title="Attach Encrypted Media"
                     >
                       <Paperclip className="w-5 h-5" />
@@ -2032,7 +2076,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       animate={{ scale: 1 }}
                       whileTap={{ scale: 0.9 }}
                       type="submit"
-                      className="w-10 h-10 md:w-[46px] md:h-[46px] rounded-full bg-[var(--tg-accent)] hover:bg-[var(--tg-accent-hover)] text-white flex items-center justify-center shadow-[0_3px_12px_rgba(51,144,236,0.38)] transition-colors cursor-pointer shrink-0"
+                      className="w-10 h-10 md:w-[46px] md:h-[46px] rounded-full bg-gradient-to-tr from-[#267CE0] to-[#4CA6FB] hover:brightness-110 text-white flex items-center justify-center shadow-[0_4px_14px_rgba(47,136,232,0.42)] transition-all cursor-pointer shrink-0"
                       title="Send"
                     >
                       <Send className="w-[18px] h-[18px] ml-0.5" />
