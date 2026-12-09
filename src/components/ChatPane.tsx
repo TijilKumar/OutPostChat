@@ -1818,7 +1818,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         <footer className="relative z-20 px-2.5 sm:px-3 md:px-4 py-2 md:pt-0.5 md:pb-3.5 pb-safe bg-[var(--tg-sidebar)] border-t border-[var(--tg-border)] md:bg-transparent md:border-t-0 shrink-0">
           {conversation.isBot ? (
             <div className="max-w-md mx-auto py-2 md:py-2.5 md:px-5 md:rounded-full md:bg-[var(--tg-sidebar)] md:border md:border-[var(--tg-border)] md:shadow-lg text-center text-xs font-medium text-[var(--tg-muted)] flex items-center justify-center gap-1.5">
-              <BadgeCheck className="w-4 h-4 text-[#4EA4F6]" />
+              <BadgeCheck className="w-4 h-4 text-amber-400" />
               Official OutPostChat Announcements • Read-only
             </div>
           ) : conversation.isBlockedByMe ? (

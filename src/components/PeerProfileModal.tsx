@@ -244,7 +244,7 @@ export const PeerInfoBody: React.FC<PeerInfoProps> = ({
               <span className="text-[var(--tg-muted)]">{formatLastSeen(peer.lastSeenAt)}</span>
             )}
             {verified && !conversation.isBot && (
-              <span className="px-2 py-0.5 rounded-full bg-[var(--tg-accent)]/15 text-[var(--tg-accent)] text-[10px] font-semibold">
+              <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-500 dark:text-amber-400 border border-amber-500/25 text-[10px] font-semibold">
                 Verified Admin
               </span>
             )}
