@@ -120,6 +120,18 @@ function localVercelApiPlugin() {
             },
           });
 
+          const securityMod = await server.ssrLoadModule('/api/_lib/security.ts');
+          const verifyGate = securityMod.verifyApiRequestGate as (
+            r: unknown,
+            o?: { allowImageDest?: boolean }
+          ) => boolean;
+          if (!verifyGate(vercelReq, { allowImageDest: cleanPath === 'media/tenor-asset' })) {
+            res.statusCode = 401;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ error: 'Unauthorized' }));
+            return;
+          }
+
           const mod = await server.ssrLoadModule(targetFile);
           const handler = mod.default as (r: unknown, s: unknown) => Promise<void> | void;
           if (typeof handler !== 'function') {

@@ -1,6 +1,8 @@
 import { getClientDeviceHeaders } from './device';
 
-function getCsrfToken(): string {
+export const APP_CLIENT_HEADER_VALUE = 'OutPostChat-Web/1';
+
+export function getCsrfToken(): string {
   const cookies = document.cookie.split(';');
   for (const part of cookies) {
     const idx = part.indexOf('=');
@@ -9,6 +11,22 @@ function getCsrfToken(): string {
     }
   }
   return '';
+}
+
+export async function fetchEncryptedMediaBytes(signedUrl: string): Promise<Uint8Array> {
+  const isApiUrl = signedUrl.startsWith('/api/');
+  const headers: Record<string, string> = {};
+  if (isApiUrl) {
+    headers['X-OutPost-Client'] = APP_CLIENT_HEADER_VALUE;
+    const csrf = getCsrfToken();
+    if (csrf) headers['X-OutPost-CSRF'] = csrf;
+  }
+  const resp = await fetch(signedUrl, {
+    credentials: isApiUrl ? 'same-origin' : 'omit',
+    headers,
+  });
+  if (!resp.ok) throw new Error('Download failed');
+  return new Uint8Array(await resp.arrayBuffer());
 }
 
 export class ApiError extends Error {
@@ -28,11 +46,10 @@ export async function apiFetch<T = unknown>(
   if (!headers.has('Content-Type') && options.body && !(options.body instanceof Uint8Array)) {
     headers.set('Content-Type', 'application/json');
   }
-  if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
-    const csrf = getCsrfToken();
-    if (csrf) {
-      headers.set('X-OutPost-CSRF', csrf);
-    }
+  headers.set('X-OutPost-Client', APP_CLIENT_HEADER_VALUE);
+  const csrf = getCsrfToken();
+  if (csrf) {
+    headers.set('X-OutPost-CSRF', csrf);
   }
 
   try {

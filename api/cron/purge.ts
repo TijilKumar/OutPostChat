@@ -11,6 +11,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
+  const accept = String(req.headers.accept ?? '').toLowerCase();
+  const fetchMode = String(req.headers['sec-fetch-mode'] ?? '').toLowerCase();
+  if (fetchMode === 'navigate' || accept.includes('text/html')) {
+    return res.status(401).json({ error: 'Unauthorized' });
+  }
+
   const cronSecret = process.env.CRON_SECRET;
   if (cronSecret) {
     const authHeader = String(req.headers.authorization ?? '');
@@ -20,7 +26,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     if (bufA.length !== bufB.length || !crypto.timingSafeEqual(bufA, bufB)) {
       return res.status(401).json({ error: 'Unauthorized' });
     }
-  } else if (process.env.NODE_ENV === 'production' && req.headers['x-vercel-cron'] !== '1') {
+  } else if (
+    process.env.NODE_ENV === 'production' &&
+    (req.headers['x-vercel-cron'] !== '1' ||
+      String(req.headers['user-agent'] ?? '') !== 'vercel-cron/1.0')
+  ) {
     return res.status(401).json({ error: 'Unauthorized' });
   }
 

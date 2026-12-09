@@ -477,6 +477,8 @@ export function clearAuthCookies(res: VercelResponse): void {
   ]);
 }
 
+export const APP_CLIENT_HEADER_VALUE = 'OutPostChat-Web/1';
+
 export function verifySameOrigin(req: VercelRequest): boolean {
   const host = req.headers.host;
   const origin = req.headers.origin;
@@ -500,24 +502,86 @@ export function verifySameOrigin(req: VercelRequest): boolean {
   return true;
 }
 
-export function verifyCsrfAndOrigin(req: VercelRequest): boolean {
-  const method = (req.method ?? 'GET').toUpperCase();
-  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
-    return true;
+export function verifyDoubleSubmitCsrf(req: VercelRequest): boolean {
+  const cookieCsrf = req.cookies?.[CSRF_COOKIE];
+  const headerCsrf = req.headers['x-outpost-csrf'];
+  if (!cookieCsrf || typeof headerCsrf !== 'string' || !headerCsrf) {
+    return false;
+  }
+  const a = Buffer.from(cookieCsrf, 'utf8');
+  const b = Buffer.from(headerCsrf, 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+/**
+ * Blocks direct browser address-bar navigation, iframe/object embeds, cross-site
+ * triggers, and headerless scraping/curl against all /api/* routes.
+ */
+export function verifyApiRequestGate(
+  req: VercelRequest,
+  opts?: { allowImageDest?: boolean }
+): boolean {
+  const fetchMode = String(req.headers['sec-fetch-mode'] ?? '').toLowerCase();
+  if (fetchMode) {
+    if (opts?.allowImageDest) {
+      if (fetchMode !== 'no-cors' && fetchMode !== 'cors' && fetchMode !== 'same-origin') {
+        return false;
+      }
+    } else if (fetchMode !== 'cors' && fetchMode !== 'same-origin') {
+      return false;
+    }
+  }
+
+  const fetchDest = String(req.headers['sec-fetch-dest'] ?? '').toLowerCase();
+  if (fetchDest) {
+    if (opts?.allowImageDest) {
+      if (fetchDest !== 'image' && fetchDest !== 'empty') {
+        return false;
+      }
+    } else if (fetchDest !== 'empty') {
+      return false;
+    }
+  }
+
+  const fetchSite = String(req.headers['sec-fetch-site'] ?? '').toLowerCase();
+  if (fetchSite && fetchSite !== 'same-origin') {
+    return false;
+  }
+
+  const accept = String(req.headers.accept ?? '').toLowerCase();
+  if (accept.includes('text/html') || accept.includes('application/xhtml+xml')) {
+    return false;
   }
 
   if (!verifySameOrigin(req)) {
     return false;
   }
 
-  const cookieCsrf = req.cookies?.[CSRF_COOKIE];
-  const headerCsrf = req.headers['x-outpost-csrf'];
-  if (!cookieCsrf || typeof headerCsrf !== 'string') {
+  const clientHdr = String(req.headers['x-outpost-client'] ?? '');
+  if (opts?.allowImageDest) {
+    // <img> loads cannot set custom headers, so require either app header OR same-origin image fetch
+    const hasImageSignal =
+      fetchDest === 'image' && (fetchSite === 'same-origin' || Boolean(req.headers.referer));
+    if (clientHdr !== APP_CLIENT_HEADER_VALUE && !hasImageSignal) {
+      return false;
+    }
+    return true;
+  }
+
+  return clientHdr === APP_CLIENT_HEADER_VALUE;
+}
+
+export function verifyCsrfAndOrigin(req: VercelRequest): boolean {
+  if (!verifyApiRequestGate(req)) {
     return false;
   }
-  const a = Buffer.from(cookieCsrf, 'utf8');
-  const b = Buffer.from(headerCsrf, 'utf8');
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
+
+  const method = (req.method ?? 'GET').toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
+    return true;
+  }
+
+  return verifyDoubleSubmitCsrf(req);
 }
 
 // Precomputed valid-format Argon2id hash for constant-time unknown-username login defense
@@ -545,8 +609,12 @@ export interface AuthenticatedContext {
 }
 
 export async function authenticateRequest(
-  req: VercelRequest
+  req: VercelRequest,
+  opts?: { allowImageDest?: boolean }
 ): Promise<AuthenticatedContext | null> {
+  if (!verifyApiRequestGate(req, opts)) return null;
+  if (!opts?.allowImageDest && !verifyDoubleSubmitCsrf(req)) return null;
+
   const rawToken = parseSessionCookie(req.cookies?.[SESSION_COOKIE]);
   if (!rawToken) return null;
   const tokenHash = sha256Hex(rawToken);

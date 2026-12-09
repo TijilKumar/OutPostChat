@@ -1,4 +1,5 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
+import { verifyApiRequestGate } from './_lib/security.js';
 import adminAction from './_handlers/admin/action.js';
 import adminTelemetry from './_handlers/admin/telemetry.js';
 import authChallenge from './_handlers/auth/challenge.js';
@@ -71,7 +72,17 @@ function resolveRoutePath(req: VercelRequest): string {
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   let routePath = '';
   try {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+
     routePath = resolveRoutePath(req);
+    const allowImageDest = routePath === 'media/tenor-asset';
+
+    if (!verifyApiRequestGate(req, { allowImageDest })) {
+      return res.status(401).json({ error: 'Unauthorized' });
+    }
 
     if (req.query && '__path' in req.query) {
       delete req.query.__path;

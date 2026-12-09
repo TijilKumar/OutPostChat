@@ -20,7 +20,7 @@ import {
   SmilePlus,
   Trash2,
 } from 'lucide-react';
-import { apiFetch } from '../lib/api';
+import { apiFetch, fetchEncryptedMediaBytes } from '../lib/api';
 import { decryptMediaBytes } from '../lib/crypto';
 import { REACTION_EMOJIS } from '../lib/stickers';
 import { useAppStore } from '../store/useAppStore';
@@ -297,9 +297,7 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
             body: JSON.stringify({ storagePath }),
           }
         );
-        const resp = await fetch(signedUrl, { credentials: 'same-origin' });
-        if (!resp.ok) throw new Error('Download failed');
-        const encryptedArr = new Uint8Array(await resp.arrayBuffer());
+        const encryptedArr = await fetchEncryptedMediaBytes(signedUrl);
         const plainArr = await decryptMediaBytes(
           encryptedArr,
           mediaMeta.fileKeyBase64,
@@ -350,8 +348,7 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
             body: JSON.stringify({ storagePath: mediaMeta.storagePath }),
           }
         );
-        const resp = await fetch(signedUrl, { credentials: 'same-origin' });
-        const encryptedArr = new Uint8Array(await resp.arrayBuffer());
+        const encryptedArr = await fetchEncryptedMediaBytes(signedUrl);
         const plainArr = await decryptMediaBytes(
           encryptedArr,
           mediaMeta.fileKeyBase64,

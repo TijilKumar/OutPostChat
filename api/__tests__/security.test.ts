@@ -1,8 +1,9 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { hashPasswordArgon2id, verifyPasswordArgon2id } from '../_lib/security.js';
+import { APP_CLIENT_HEADER_VALUE, hashPasswordArgon2id, verifyPasswordArgon2id } from '../_lib/security.js';
 import { MAX_RETENTION_MS, purgeExpiredData } from '../_lib/retention.js';
 import { getSandboxDb } from '../_lib/supabase.js';
+import apiRouter from '../index.js';
 import adminTelemetryHandler from '../_handlers/admin/telemetry.js';
 import adminActionHandler from '../_handlers/admin/action.js';
 import botAnnouncementsHandler from '../_handlers/bot/announcements.js';
@@ -30,23 +31,37 @@ import tenorSearchHandler from '../_handlers/media/tenor.js';
 
 function createMockReqRes(opts: {
   method: string;
+  url?: string;
   body?: unknown;
   query?: Record<string, string>;
   cookies?: Record<string, string>;
   headers?: Record<string, string>;
+  rawMode?: boolean;
+  omitCsrf?: boolean;
 }) {
   let statusCode = 200;
   let jsonBody: unknown = null;
   const outHeaders: Record<string, string | string[]> = {};
 
+  const defaultHeaders: Record<string, string> = opts.rawMode
+    ? { host: 'localhost:5173' }
+    : {
+        host: 'localhost:5173',
+        origin: 'http://localhost:5173',
+        'x-outpost-client': APP_CLIENT_HEADER_VALUE,
+        ...(opts.method === 'GET' && opts.cookies?.outpost_csrf && !opts.omitCsrf
+          ? { 'x-outpost-csrf': opts.cookies.outpost_csrf }
+          : {}),
+      };
+
   const req = {
     method: opts.method,
+    url: opts.url,
     body: opts.body,
     query: opts.query ?? {},
     cookies: opts.cookies ?? {},
     headers: {
-      host: 'localhost:5173',
-      origin: 'http://localhost:5173',
+      ...defaultHeaders,
       ...opts.headers,
     },
     socket: { remoteAddress: '127.0.0.1' },
@@ -329,14 +344,14 @@ describe('API Hardening, Zero-IDOR, Immutable Username & Blaze 404 Guard', () =>
     await profileUpdateHandler(svgAvatar.req, svgAvatar.res);
     expect(svgAvatar.getResult().statusCode).toBe(400);
 
-    // 3. Missing CSRF header rejected
+    // 3. Missing CSRF header rejected as 401 Unauthorized
     const noCsrf = createMockReqRes({
       method: 'POST',
       cookies: alice.cookies,
       body: { peerUsername: 'bob_sec' },
     });
     await conversationsHandler(noCsrf.req, noCsrf.res);
-    expect(noCsrf.getResult().statusCode).toBe(403);
+    expect(noCsrf.getResult().statusCode).toBe(401);
 
     // Create valid conversation
     const convReq = createMockReqRes({
@@ -1288,5 +1303,147 @@ describe('API Hardening, Zero-IDOR, Immutable Username & Blaze 404 Guard', () =>
     });
     await groupByIdHandler(bobLeave.req, bobLeave.res);
     expect(bobLeave.getResult().statusCode).toBe(200);
+  });
+
+  it('locks down all /api/* routes with 401 against direct browser opens, cookie-only curl, and cross-site bypasses (even for logged-in owner)', async () => {
+    const aliceReq = createMockReqRes({
+      method: 'POST',
+      headers: {
+        'x-forwarded-for': '10.99.1.1',
+        'x-outpost-device-id': 'lock-device-aaaa-1111',
+      },
+      body: {
+        username: 'lock_alice',
+        displayName: 'Lock Alice',
+        ...SAMPLE_SRP,
+        identityPublicKey: 'b'.repeat(44),
+        signingPublicKey: 'c'.repeat(44),
+        encryptedPrivateKeys: '{"v":1,"alg":"argon2id-aes256gcm"}',
+        keySalt: 'd'.repeat(24),
+      },
+    });
+    await signupHandler(aliceReq.req, aliceReq.res);
+    expect(aliceReq.getResult().statusCode).toBe(201);
+    const aliceCookies = extractCookies(aliceReq.getResult().outHeaders);
+
+    const bobReq = createMockReqRes({
+      method: 'POST',
+      headers: {
+        'x-forwarded-for': '10.99.1.2',
+        'x-outpost-device-id': 'lock-device-bbbb-2222',
+      },
+      body: {
+        username: 'lock_bob',
+        displayName: 'Lock Bob',
+        ...SAMPLE_SRP,
+        identityPublicKey: 'b'.repeat(44),
+        signingPublicKey: 'c'.repeat(44),
+        encryptedPrivateKeys: '{"v":1,"alg":"argon2id-aes256gcm"}',
+        keySalt: 'd'.repeat(24),
+      },
+    });
+    await signupHandler(bobReq.req, bobReq.res);
+    expect(bobReq.getResult().statusCode).toBe(201);
+
+    const convReq = createMockReqRes({
+      method: 'POST',
+      cookies: aliceCookies,
+      headers: { 'x-outpost-csrf': aliceCookies.outpost_csrf },
+      body: { peerUsername: 'lock_bob' },
+    });
+    await conversationsHandler(convReq.req, convReq.res);
+    expect(convReq.getResult().statusCode).toBe(200);
+    const convId = (convReq.getResult().jsonBody as { conversation: { id: string } }).conversation.id;
+
+    // 1. Logged-in owner opens /api/messages?... directly in browser tab -> 401 Unauthorized
+    const directBrowserNav = createMockReqRes({
+      method: 'GET',
+      rawMode: true,
+      url: `/api/messages?conversationId=${convId}`,
+      query: { __path: 'messages', conversationId: convId },
+      cookies: aliceCookies,
+      headers: {
+        accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'sec-fetch-mode': 'navigate',
+        'sec-fetch-dest': 'document',
+        'sec-fetch-site': 'none',
+      },
+    });
+    await apiRouter(directBrowserNav.req, directBrowserNav.res);
+    expect(directBrowserNav.getResult().statusCode).toBe(401);
+
+    // 2. Logged-in owner opens /api/conversations, /api/auth/me, /api/system/status directly -> 401
+    for (const pathName of ['conversations', 'auth/me', 'system/status', 'users/search', 'bot/announcements']) {
+      const bareOpen = createMockReqRes({
+        method: 'GET',
+        rawMode: true,
+        url: `/api/${pathName}`,
+        query: { __path: pathName },
+        cookies: aliceCookies,
+        headers: {
+          accept: 'application/json',
+        },
+      });
+      await apiRouter(bareOpen.req, bareOpen.res);
+      expect(bareOpen.getResult().statusCode).toBe(401);
+    }
+
+    // 3. Even if attacker guesses X-OutPost-Client header, missing X-OutPost-CSRF on GET with session cookie -> 401
+    const missingGetCsrf = createMockReqRes({
+      method: 'GET',
+      omitCsrf: true,
+      url: `/api/messages?conversationId=${convId}`,
+      query: { __path: 'messages', conversationId: convId },
+      cookies: aliceCookies,
+    });
+    await apiRouter(missingGetCsrf.req, missingGetCsrf.res);
+    expect(missingGetCsrf.getResult().statusCode).toBe(401);
+
+    // 4. Spoofed Sec-Fetch-Dest: document OR Sec-Fetch-Site: cross-site even with all app headers + CSRF -> 401
+    const spoofedFetchSite = createMockReqRes({
+      method: 'GET',
+      url: `/api/messages?conversationId=${convId}`,
+      query: { __path: 'messages', conversationId: convId },
+      cookies: aliceCookies,
+      headers: {
+        'x-outpost-csrf': aliceCookies.outpost_csrf,
+        'sec-fetch-site': 'cross-site',
+        'sec-fetch-mode': 'cors',
+        'sec-fetch-dest': 'empty',
+      },
+    });
+    await apiRouter(spoofedFetchSite.req, spoofedFetchSite.res);
+    expect(spoofedFetchSite.getResult().statusCode).toBe(401);
+
+    const directTenorDocNav = createMockReqRes({
+      method: 'GET',
+      rawMode: true,
+      url: '/api/media/tenor-asset?url=https://media.tenor.com/x.gif',
+      query: { __path: 'media/tenor-asset', url: 'https://media.tenor.com/x.gif' },
+      cookies: aliceCookies,
+      headers: {
+        accept: 'text/html',
+        'sec-fetch-dest': 'document',
+        'sec-fetch-mode': 'navigate',
+      },
+    });
+    await apiRouter(directTenorDocNav.req, directTenorDocNav.res);
+    expect(directTenorDocNav.getResult().statusCode).toBe(401);
+
+    // 5. Legitimate OutPostChat app fetch with valid session + CSRF + X-OutPost-Client + same-origin headers -> 200
+    const legitAppFetch = createMockReqRes({
+      method: 'GET',
+      url: `/api/messages?conversationId=${convId}`,
+      query: { __path: 'messages', conversationId: convId },
+      cookies: aliceCookies,
+      headers: {
+        'x-outpost-csrf': aliceCookies.outpost_csrf,
+        'sec-fetch-site': 'same-origin',
+        'sec-fetch-mode': 'cors',
+        'sec-fetch-dest': 'empty',
+      },
+    });
+    await apiRouter(legitAppFetch.req, legitAppFetch.res);
+    expect(legitAppFetch.getResult().statusCode).toBe(200);
   });
 });
