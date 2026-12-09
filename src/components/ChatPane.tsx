@@ -39,6 +39,7 @@ import {
 import { triggerHaptic } from '../lib/haptics';
 import { isPeerKeyVerifiedLocally } from '../lib/keyPinning';
 import { encryptForConversation } from '../lib/messageCrypto';
+import { formatPreviewText } from '../lib/preview';
 import { QUICK_EMOJIS } from '../lib/stickers';
 import { useAppStore } from '../store/useAppStore';
 import type {
@@ -426,10 +427,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     if (!conversation || !user || !privateKeys) return;
 
     if (replyTo?.decrypted) {
-      const snippet =
+      const rawSnippet =
         replyTo.decrypted.text ??
         replyTo.decrypted.media?.fileName ??
         `[${replyTo.decrypted.kind}]`;
+      const snippet = formatPreviewText(rawSnippet);
       payload.replyToId = replyTo.id;
       payload.replyPreview = {
         senderUsername:
@@ -1757,9 +1759,10 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   <Pin className="w-3 h-3" /> Pinned Message
                 </div>
                 <div className="text-xs text-[var(--tg-muted)] truncate">
-                  {pinnedMessage.decrypted?.text ??
-                    pinnedMessage.decrypted?.media?.fileName ??
-                    `[${pinnedMessage.decrypted?.kind ?? 'Encrypted'}]`}
+                  {pinnedMessage.decrypted?.text
+                    ? formatPreviewText(pinnedMessage.decrypted.text)
+                    : pinnedMessage.decrypted?.media?.fileName ??
+                      `[${pinnedMessage.decrypted?.kind ?? 'Encrypted'}]`}
                 </div>
               </div>
             </button>
@@ -1993,7 +1996,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       }`}
                 </div>
                 <div className="text-xs text-[var(--tg-muted)] truncate">
-                  {(editingMsg ?? replyTo)?.decrypted?.text ?? '[Encrypted media]'}
+                  {editingMsg
+                    ? editingMsg.decrypted?.text ?? '[Encrypted media]'
+                    : replyTo?.decrypted?.text
+                    ? formatPreviewText(replyTo.decrypted.text)
+                    : '[Encrypted media]'}
                 </div>
               </div>
               <button

@@ -30,6 +30,7 @@ import { apiFetch, fetchEncryptedMediaBytes } from '../lib/api';
 import { decryptMediaBytes } from '../lib/crypto';
 import { triggerHaptic } from '../lib/haptics';
 import { downloadOpkeyFile } from '../lib/recovery';
+import { formatPreviewText } from '../lib/preview';
 import { REACTION_EMOJIS } from '../lib/stickers';
 import { useAppStore } from '../store/useAppStore';
 import type { ChatMessage } from '../types';
@@ -994,7 +995,7 @@ const MessageBubbleComponent: React.FC<MessageBubbleProps> = ({
                 @{payload.replyPreview.senderUsername}
               </div>
               <div className="opacity-80 truncate max-w-[240px]">
-                {payload.replyPreview.snippet}
+                {formatPreviewText(payload.replyPreview.snippet)}
               </div>
             </button>
           )}

@@ -24,6 +24,7 @@ import {
   parseOpkeyBackupContent,
   unlockPrivateKeysWithRecoveryPhrase,
 } from './recovery';
+import { formatPreviewText } from './preview';
 
 describe('Zero-Knowledge Client Cryptography (src/lib/crypto.ts)', () => {
   it('generates X25519 + Ed25519 keypairs, wraps with Argon2id+AES-GCM, and unlocks only with correct password', async () => {
@@ -296,5 +297,13 @@ describe('Zero-Knowledge Client Cryptography (src/lib/crypto.ts)', () => {
       rewrapped.encryptedPrivateKeys
     );
     expect(unlockedWithNewPass).toEqual(bundle.privateKeys);
+  });
+
+  it('masks spoiler syntax in chat previews, reply quotes, and pinned banners without leaking secret text', () => {
+    expect(formatPreviewText('||svvsw||')).toBe('░░░░░░');
+    expect(formatPreviewText('Hey ||secret password|| check **this** and `mono`')).toBe(
+      'Hey ░░░░░░ check this and mono'
+    );
+    expect(formatPreviewText('||line1\nline2||')).toBe('░░░░░░');
   });
 });

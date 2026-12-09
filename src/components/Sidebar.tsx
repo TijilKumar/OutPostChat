@@ -34,11 +34,8 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { triggerHaptic } from '../lib/haptics';
-import {
-  isPushSupported,
-  registerServiceWorkerAndPush,
-  unsubscribePush,
-} from '../lib/pushClient';
+import { isPushSupported, registerServiceWorkerAndPush, unsubscribePush } from '../lib/pushClient';
+import { formatPreviewText } from '../lib/preview';
 import { useAppStore } from '../store/useAppStore';
 import type { ConversationSummary, PublicUser } from '../types';
 import { AppDownloadLinks } from './AppDownloadLinks';
@@ -65,13 +62,13 @@ function previewMeta(conv: ConversationSummary): {
   const p = lm.decrypted;
   if (!p) return { text: 'Encrypted message' };
   if (p.kind === 'sticker') return { tag: 'Sticker', text: '', icon: 'sticker' };
-  if (p.kind === 'gif') return { tag: 'GIF', text: p.gifTitle ?? '', icon: 'sticker' };
-  if (p.kind === 'image') return { tag: 'Photo', text: p.text ?? '', icon: 'photo' };
-  if (p.kind === 'video') return { tag: 'Video', text: p.text ?? '', icon: 'video' };
+  if (p.kind === 'gif') return { tag: 'GIF', text: formatPreviewText(p.gifTitle ?? ''), icon: 'sticker' };
+  if (p.kind === 'image') return { tag: 'Photo', text: formatPreviewText(p.text ?? ''), icon: 'photo' };
+  if (p.kind === 'video') return { tag: 'Video', text: formatPreviewText(p.text ?? ''), icon: 'video' };
   if (p.kind === 'voice') return { tag: 'Voice message', text: '', icon: 'voice' };
   if (p.kind === 'file') return { tag: p.media?.fileName ?? 'Document', text: '', icon: 'file' };
-  if (p.kind === 'poll') return { tag: 'Poll', text: p.poll?.question ?? '' };
-  return { text: p.text ?? '' };
+  if (p.kind === 'poll') return { tag: 'Poll', text: formatPreviewText(p.poll?.question ?? '') };
+  return { text: formatPreviewText(p.text ?? '') };
 }
 
 function formatListTime(iso: string): string {
